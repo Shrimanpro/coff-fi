@@ -6,6 +6,7 @@ mod lyrics;
 #[cfg(target_os = "ios")]
 mod native;
 mod navidrome;
+mod offline;
 mod queue;
 mod remote;
 mod settings;
@@ -356,6 +357,11 @@ fn rescan_now(app: &AppHandle) {
             }) {
                 // The source may have changed while scanning; only publish results for the active one.
                 Ok((stats, random)) if *st.db_path.read() == path => {
+                    if remote {
+                        offline::set_offline(false);
+                        // Playlists and albums may have changed: downloads follow them.
+                        offline::reconcile();
+                    }
                     if stats.updated > 0 || stats.removed > 0 || st.random.read().is_empty() {
                         *st.random.write() = random;
                     }
@@ -960,8 +966,11 @@ fn get_platform() -> &'static str {
 /// Whether a song plays from the on-device queue cache (for the "Cache · FLAC" quality line).
 #[tauri::command]
 fn is_cached(st: State<AppState>, id: i64) -> bool {
-    cache::enabled()
-        && db::track(&st.db.lock(), id).ok().flatten().is_some_and(|t| navidrome::song_id(&t.path).and_then(cache::cached).is_some())
+    (cache::enabled() || offline::enabled())
+        && db::track(&st.db.lock(), id)
+            .ok()
+            .flatten()
+            .is_some_and(|t| navidrome::song_id(&t.path).is_some_and(|s| offline::file(s).is_some() || cache::cached(s).is_some()))
 }
 
 /// Things only the native layer can show: "airplay" (route picker), "pick_folder" (Files).
@@ -1127,6 +1136,7 @@ pub fn run() {
             #[cfg(target_os = "ios")]
             {
                 cache::init(&app.path().app_cache_dir()?);
+                offline::init(app.handle(), &data, &remote_path);
                 native::set_app(app.handle().clone());
             }
             let cfg_conn = db::open(&local_path)?;
@@ -1278,6 +1288,10 @@ pub fn run() {
             remote_connect,
             remote_disconnect,
             remote_call,
+            offline::offline_status,
+            offline::offline_pin,
+            offline::offline_clear,
+            offline::offline_tracks,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Coff-fi");

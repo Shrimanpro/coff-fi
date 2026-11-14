@@ -115,7 +115,7 @@ fn pump() {
         let next = st
             .wanted
             .iter()
-            .find(|id| !st.inflight.contains(id) && cached(id).is_none() && !crate::navidrome::is_streaming(id))
+            .find(|id| !st.inflight.contains(id) && cached(id).is_none() && crate::offline::file(id).is_none() && !crate::navidrome::is_streaming(id))
             .cloned();
         let Some(id) = next else { break };
         st.inflight.push(id.clone());

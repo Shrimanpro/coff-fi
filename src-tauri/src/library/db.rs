@@ -47,6 +47,9 @@ CREATE TABLE IF NOT EXISTS server_playlists(id TEXT PRIMARY KEY, name TEXT NOT N
 CREATE TABLE IF NOT EXISTS server_playlist_items(playlist_id TEXT NOT NULL, idx INTEGER NOT NULL, track_id INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS server_playlist_items_p ON server_playlist_items(playlist_id);
 CREATE TABLE IF NOT EXISTS lyrics(track_id INTEGER PRIMARY KEY, json TEXT NOT NULL, fetched_at INTEGER NOT NULL);
+-- Offline downloads (iOS, Navidrome): what the user chose to keep. `kind` is 'song' (key = Navidrome
+-- song id) or a collection kind (key = collection id). See offline.rs.
+CREATE TABLE IF NOT EXISTS offline_pins(kind TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY(kind, key));
 ";
 
 pub const TRACK_COLS: &str = "t.id, t.path, t.dir, t.title, t.artist, t.album, t.album_artist, t.track_no, t.year, t.duration, t.codec, t.sample_rate, t.bit_depth, t.bitrate, t.cover";

@@ -23,7 +23,8 @@ pub struct Decoder {
 impl Decoder {
     pub fn open(path: &Path) -> Result<Self> {
         let p = path.to_string_lossy();
-        let cached = crate::navidrome::song_id(&p).and_then(crate::cache::cached);
+        // A downloaded copy first, then the queue cache, then the network.
+        let cached = crate::navidrome::song_id(&p).and_then(|id| crate::offline::file(id).or_else(|| crate::cache::cached(id)));
         let src: Box<dyn MediaSource> = if let Some(file) = cached {
             Box::new(File::open(file)?)
         } else if p.starts_with(crate::navidrome::PREFIX) {

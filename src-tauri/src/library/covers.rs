@@ -21,7 +21,8 @@ fn source_bytes(conn: &Connection, hash: &str) -> Result<Vec<u8>> {
         .optional()?
         .ok_or_else(|| anyhow!("unknown cover {hash}"))?;
     if let Some(id) = crate::navidrome::cover_id(&path) {
-        return crate::navidrome::cover_bytes(id);
+        // Saved with an offline download, or from the server.
+        return crate::offline::cover(id).map_or_else(|| crate::navidrome::cover_bytes(id), Ok);
     }
     if !embedded {
         return Ok(std::fs::read(&path)?);
