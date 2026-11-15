@@ -1,6 +1,8 @@
 <script lang="ts">
   import Icon from "../../components/Icon.svelte";
   import { push } from "../nav.svelte";
+  import { conf } from "../../lib/state.svelte";
+  import { off } from "../../lib/offline.svelte";
   import PageHead from "../PageHead.svelte";
 
   const ROWS = [
@@ -23,6 +25,16 @@
       </button>
     </li>
   {/each}
+  {#if off.s.enabled && (conf.s?.navidrome.active || off.s.total > 0)}
+    <li>
+      <button onclick={() => push({ type: "downloads" })}>
+        <span class="ic"><Icon name="download" size={22} /></span>
+        <span class="label">Downloads</span>
+        {#if off.s.done}<span class="count">{off.s.done}</span>{/if}
+        <Icon name="chev-right" size={17} />
+      </button>
+    </li>
+  {/if}
 </ul>
 
 <style>
@@ -52,6 +64,10 @@
   }
   :global([data-theme="light"]) .ic {
     color: var(--accent);
+  }
+  .count {
+    font-size: 16px;
+    color: var(--text-3);
   }
   .label {
     flex: 1;

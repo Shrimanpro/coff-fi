@@ -13,7 +13,8 @@ export type TabId = "home" | "library" | "playlists" | "search";
 export type Page =
   | { type: "collection"; kind: TileKind; id: string; focus?: number }
   | { type: "list"; which: "albums" | "artists" | "songs" | "folders" }
-  | { type: "folder"; path: string };
+  | { type: "folder"; path: string }
+  | { type: "downloads" };
 
 export interface SheetItem {
   label: string;

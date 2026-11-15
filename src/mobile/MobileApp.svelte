@@ -14,6 +14,7 @@
   import { m, pop, stage, top } from "./nav.svelte";
   import NowPlaying from "./NowPlaying.svelte";
   import CollectionPage from "./pages/CollectionPage.svelte";
+  import DownloadsPage from "./pages/DownloadsPage.svelte";
   import { watchOffline } from "../lib/offline.svelte";
   import FolderPage from "./pages/FolderPage.svelte";
   import HomePage from "./pages/HomePage.svelte";
@@ -117,6 +118,8 @@
           <ListPage which={page.which} {scroller} />
         {:else if page?.type === "folder"}
           <FolderPage path={page.path} {scroller} />
+        {:else if page?.type === "downloads"}
+          <DownloadsPage {scroller} />
         {:else if m.tab === "home"}
           <HomePage {scroller} />
         {:else if m.tab === "library"}
