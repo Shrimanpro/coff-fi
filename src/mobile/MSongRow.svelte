@@ -4,7 +4,8 @@
   import Cover from "../components/Cover.svelte";
   import Icon from "../components/Icon.svelte";
   import { time } from "../lib/format";
-  import { enqueueTracks, player } from "../lib/state.svelte";
+  import { enqueueTracks, player, toast } from "../lib/state.svelte";
+  import { downloaded, unavailable } from "../lib/offline.svelte";
   import type { Track } from "../lib/types";
   import { haptic } from "../lib/haptics";
   import { longpress, trackMenu, trackSheet } from "./nav.svelte";
@@ -18,6 +19,8 @@
   }: { track: Track; onplay: () => void; number?: number | null; art?: boolean; focus?: boolean } = $props();
 
   const current = $derived(player.status.track_id === track.id);
+  const isDown = $derived(downloaded(track));
+  const gone = $derived(unavailable(track));
   const sub = $derived([track.artist, track.album].filter(Boolean).join(" · "));
 
   const TRIGGER = 72;
@@ -74,6 +77,11 @@
   }
   function tap() {
     if (swiping) return;
+    if (gone) {
+      haptic("warning");
+      toast("You're offline and this song isn't downloaded");
+      return;
+    }
     haptic("light");
     onplay();
   }
@@ -89,6 +97,7 @@
   <div
     class="row"
     class:current
+    class:gone
     class:settling
     style:transform="translateX({dx}px)"
     role="button"
@@ -110,7 +119,7 @@
       <div class="title ellipsis">
         {#if current}<span class="eq" class:paused={!player.status.playing}><i></i><i></i><i></i></span>{/if}{track.title}
       </div>
-      <div class="sub ellipsis">{sub}</div>
+      <div class="sub ellipsis">{#if isDown}<span class="dl" aria-label="Downloaded"><Icon name="downloaded" size={13} /></span>{/if}{sub}</div>
     </div>
     {#if !art}<span class="dur">{time(track.duration)}</span>{/if}
     <button class="more" aria-label="More" onclick={(e) => (e.stopPropagation(), trackSheet(track))}><Icon name="more" size={18} /></button>
@@ -118,6 +127,15 @@
 </div>
 
 <style>
+  .row.gone {
+    opacity: 0.38;
+  }
+  .dl {
+    display: inline-grid;
+    vertical-align: -2px;
+    margin-right: 5px;
+    color: var(--accent);
+  }
   .wrap {
     position: relative;
     height: 62px;

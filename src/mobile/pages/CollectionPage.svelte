@@ -7,6 +7,9 @@
   import { enqueueTracks, playTracks, shufflePlay, toast, ui } from "../../lib/state.svelte";
   import type { Collection, TileKind } from "../../lib/types";
   import MSongRow from "../MSongRow.svelte";
+  import { canDownloadTile, off, setTileDownload, tilePinned } from "../../lib/offline.svelte";
+  import { haptic } from "../../lib/haptics";
+  import { remote } from "../../lib/remote.svelte";
   import PageHead from "../PageHead.svelte";
 
   let { kind, id, focus, scroller }: { kind: TileKind; id: string; focus?: number; scroller: HTMLElement | null } = $props();
@@ -36,6 +39,17 @@
   const total = $derived(data ? data.tracks.reduce((s, t) => s + t.duration, 0) : 0);
   const label = $derived({ playlist: "Playlist", album: "Album", artist: "Artist", folder: "Folder" }[kind] ?? "");
   const isAlbum = $derived(kind === "album");
+
+  // Download button: pinned → how many of these songs are on the device.
+  const canDl = $derived(!remote.target && canDownloadTile(kind, id));
+  const pinned = $derived(tilePinned(kind, id));
+  const have = $derived(data ? data.tracks.filter((t) => off.have.has(t.id)).length : 0);
+  const complete = $derived(!!data && data.tracks.length > 0 && have === data.tracks.length);
+  function toggleDownload() {
+    if (!data) return;
+    haptic(pinned ? "warning" : "success");
+    setTileDownload({ kind, id, name: data.title }, !pinned).catch((e) => toast(String(e)));
+  }
 </script>
 
 <PageHead title="" />
@@ -51,7 +65,17 @@
       <button class="pill-btn" disabled={!d.tracks.length} onclick={() => playTracks(d.tracks, 0, d.title)}><Icon name="play" size={15} /> Play</button>
       <button class="pill-btn ghost" disabled={!d.tracks.length} onclick={() => shufflePlay(d.tracks, d.title)}><Icon name="shuffle" size={15} /> Shuffle</button>
       <button class="sq ghost" aria-label="Add to queue" disabled={!d.tracks.length} onclick={() => enqueueTracks(d.tracks, false)}><Icon name="to-queue" size={19} /></button>
+      {#if canDl}
+        <button class="sq ghost" class:pinned aria-label={pinned ? "Remove download" : "Download"} disabled={!d.tracks.length} onclick={toggleDownload}>
+          <Icon name={pinned && complete ? "downloaded" : "download"} size={19} />
+        </button>
+      {/if}
     </div>
+    {#if pinned}
+      <p class="dlstate">
+        {#if complete}Downloaded{:else if off.s.offline}{have} of {d.tracks.length} downloaded · waiting for a connection{:else}Downloading {have} of {d.tracks.length}…{/if}
+      </p>
+    {/if}
   </header>
   <div bind:this={listEl}>
     <VirtualList items={d.tracks} rowHeight={62} {scroller}>
@@ -63,6 +87,14 @@
 {/if}
 
 <style>
+  .sq.pinned {
+    color: var(--accent);
+  }
+  .dlstate {
+    margin: 10px 0 0;
+    font-size: 13px;
+    color: var(--text-3);
+  }
   header {
     display: flex;
     flex-direction: column;

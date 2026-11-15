@@ -14,6 +14,7 @@
   import { m, pop, stage, top } from "./nav.svelte";
   import NowPlaying from "./NowPlaying.svelte";
   import CollectionPage from "./pages/CollectionPage.svelte";
+  import { watchOffline } from "../lib/offline.svelte";
   import FolderPage from "./pages/FolderPage.svelte";
   import HomePage from "./pages/HomePage.svelte";
   import LibraryPage from "./pages/LibraryPage.svelte";
@@ -30,6 +31,7 @@
   let ready = $state(false);
 
   onMount(() => {
+    watchOffline();
     init()
       .catch((e) => toast(String(e)))
       .finally(() => (ready = true));

@@ -6,6 +6,7 @@ import { api } from "../lib/ipc";
 import { remote } from "../lib/remote.svelte";
 import { enqueueTile, enqueueTracks, onTargetChange, playTile, player, shufflePlay, tileTracks, toast, ui } from "../lib/state.svelte";
 import type { Tile, TileKind, Track } from "../lib/types";
+import { canDownloadTile, canDownloadTrack, downloaded, setTileDownload, setTrackDownload, tilePinned, trackPinned } from "../lib/offline.svelte";
 
 export type TabId = "home" | "library" | "playlists" | "search";
 
@@ -123,7 +124,24 @@ function tileItems(t: Tile): SheetItem[] {
     { label: "Add to Queue", icon: "to-queue", action: () => enqueueTile(t, false) },
   ];
   if (t.kind !== "artist") items.push({ label: "Open", icon: "chev-right", action: () => openTile(t) });
+  const dl = tileDownloadItem(t);
+  if (dl) items.push(dl);
   return items;
+}
+
+/** "Download" / "Remove Download" for a collection (Navidrome, iOS). */
+export function tileDownloadItem(t: Pick<Tile, "kind" | "id" | "name">): SheetItem | null {
+  if (remote.target || !canDownloadTile(t.kind, t.id)) return null;
+  const on = tilePinned(t.kind, t.id);
+  return {
+    label: on ? "Remove Download" : "Download",
+    icon: on ? "trash" : "download",
+    danger: on,
+    action: () =>
+      setTileDownload(t, !on)
+        .then(() => toast(on ? `Removed the download of “${t.name}”` : `Downloading “${t.name}”`))
+        .catch((e) => toast(String(e))),
+  };
 }
 
 export function tileSheet(t: Tile) {
@@ -146,6 +164,13 @@ function trackItems(t: Track, extra: SheetItem[] = []): SheetItem[] {
   items.push({ label: "Go to artist", icon: "artist", action: () => goArtist(t) });
   items.push({ label: "Open folder", icon: "folder", action: () => goFolder(t) });
   if (!t.path.startsWith("navidrome://") && !remote.target) items.push({ label: "View / edit info", icon: "info", action: () => (ui.info = t) });
+  if (!remote.target && canDownloadTrack(t)) {
+    const pinned = trackPinned(t);
+    // Downloaded as part of an album / playlist: removed together with it, not on its own.
+    if (pinned) items.push({ label: "Remove Download", icon: "trash", danger: true, action: () => setTrackDownload(t, false).catch((e) => toast(String(e))) });
+    else if (!downloaded(t))
+      items.push({ label: "Download", icon: "download", action: () => setTrackDownload(t, true).then(() => toast(`Downloading “${t.title}”`)).catch((e) => toast(String(e))) });
+  }
   return items;
 }
 
