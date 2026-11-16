@@ -10,6 +10,7 @@
   import MTile from "../MTile.svelte";
   import { push, selectTab } from "../nav.svelte";
   import PageHead from "../PageHead.svelte";
+  import { off } from "../../lib/offline.svelte";
 
   let { scroller }: { scroller: HTMLElement | null } = $props();
   let data = $state<Home | null>(null);
@@ -34,8 +35,8 @@
     {#if connect.target}
       <button class="source on" onclick={() => (connect.picker = true)}><span class="dot"></span>On {connect.target.name}</button>
     {:else}
-      <button class="source" class:on={remote} disabled={ui.switching} onclick={() => setSource(!remote)}>
-        <span class="dot"></span>{ui.switching ? "Connecting…" : remote ? "Navidrome" : "Local"}
+      <button class="source" class:on={remote} class:offline={remote && off.s.offline} disabled={ui.switching} onclick={() => setSource(!remote)}>
+        <span class="dot"></span>{ui.switching ? "Connecting…" : remote ? (off.s.offline ? "Offline" : "Navidrome") : "Local"}
       </button>
     {/if}
     <button class="hbtn" class:on={!!connect.target} aria-label="Play on…" onclick={() => (connect.picker = true)}><Icon name="devices" size={19} /></button>
@@ -149,6 +150,10 @@
   .source.on .dot {
     background: #5fbf7a;
     box-shadow: 0 0 0 3px color-mix(in srgb, #5fbf7a 25%, transparent);
+  }
+  .source.offline .dot {
+    background: #d9a441;
+    box-shadow: 0 0 0 3px color-mix(in srgb, #d9a441 25%, transparent);
   }
   .scanning {
     display: flex;

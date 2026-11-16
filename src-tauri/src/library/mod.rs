@@ -105,6 +105,11 @@ pub fn smart_tracks(conn: &Connection, id: &str, random: &[i64]) -> Result<Vec<T
     }
 }
 
+/// The library has at least one song.
+pub fn has_tracks(conn: &Connection) -> bool {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM tracks)", [], |r| r.get::<_, bool>(0)).unwrap_or(false)
+}
+
 pub fn random_ids(conn: &Connection) -> Result<Vec<i64>> {
     let mut st = conn.prepare(&format!("SELECT id FROM tracks ORDER BY RANDOM() LIMIT {SMART_LIMIT}"))?;
     let rows = st.query_map([], |r| r.get(0))?;

@@ -368,6 +368,16 @@ fn rescan_now(app: &AppHandle) {
                     let _ = app.emit("library://changed", &stats);
                 }
                 Ok(_) => {}
+                // With downloads (iOS) an unreachable server means "offline": stay on the synced
+                // library, where downloaded songs still play. Without a synced library there's
+                // nothing to show, so go back to local files.
+                Err(e) if remote && offline::enabled() && db::open(&path).ok().is_some_and(|c| library::has_tracks(&c)) => {
+                    if !offline::is_offline() {
+                        let _ = app.emit("app://error", "Can't reach Navidrome. You're offline: downloaded songs still play.".to_string());
+                    }
+                    eprintln!("navidrome sync: {e:#}");
+                    offline::set_offline(true);
+                }
                 Err(e) if remote => {
                     let _ = app.emit("app://error", format!("Couldn't sync with Navidrome, switched back to local files. {e:#}"));
                     let _ = switch_source(&app, false);
