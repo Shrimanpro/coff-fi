@@ -10,6 +10,7 @@ mod offline;
 mod queue;
 mod remote;
 mod settings;
+mod tv;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -125,6 +126,11 @@ fn set_settings(app: AppHandle, st: State<AppState>, settings: Settings) -> Res<
     if remote && s.navidrome != old.navidrome {
         navidrome::configure(Some(s.navidrome.clone()));
         rescan_now(&app);
+    }
+    if s.tv_display != old.tv_display && cfg!(target_os = "ios") {
+        // Off the main thread: finding the TV screen waits on it.
+        let (h, on) = (app.clone(), s.tv_display);
+        std::thread::spawn(move || tv::set_armed(&h, on));
     }
     let remote_changed = s.remote != old.remote;
     let mode = (s.volume, s.shuffle, s.repeat) != (old.volume, old.shuffle, old.repeat);
@@ -1243,6 +1249,8 @@ pub fn run() {
             start_watcher(app.handle(), &st);
             rescan_now(app.handle());
             remote::init(app.handle());
+            // Desktop: "Show on TV" starts off each launch. iOS: follows the `tv_display` setting.
+            tv::init(app.handle(), cfg!(target_os = "ios") && st.settings.read().tv_display);
             // Debug builds only: COFFI_EVAL=<js> runs a script in the webview after launch, to drive
             // the UI in the simulator (e.g. `SIMCTL_CHILD_COFFI_EVAL=... xcrun simctl launch`).
             #[cfg(debug_assertions)]
@@ -1302,6 +1310,9 @@ pub fn run() {
             offline::offline_pin,
             offline::offline_clear,
             offline::offline_tracks,
+            tv::tv_state,
+            tv::tv_set,
+            tv::tv_open_display_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Coff-fi");

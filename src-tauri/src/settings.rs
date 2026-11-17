@@ -115,6 +115,9 @@ pub struct Settings {
     /// iOS: keep the screen awake (no auto-lock) while the Nightstand view is showing.
     pub nightstand_awake: bool,
     pub remote: Remote,
+    /// iOS: while Screen Mirroring to an Apple TV, show the full-screen Now Playing (art and
+    /// lyrics) on the TV instead of a copy of the phone screen.
+    pub tv_display: bool,
 }
 
 impl Default for Settings {
@@ -141,6 +144,7 @@ impl Default for Settings {
             nightstand: true,
             nightstand_awake: true,
             remote: Remote::default(),
+            tv_display: true,
         }
     }
 }

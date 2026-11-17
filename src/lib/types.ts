@@ -157,6 +157,7 @@ export interface Settings {
   nightstand_awake: boolean;
   /** Being controlled from other devices on the network. */
   remote: { allow: boolean; name: string; id: string };
+  tv_display: boolean;
 }
 
 export interface SearchResults {

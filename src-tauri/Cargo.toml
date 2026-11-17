@@ -49,6 +49,10 @@ discord-rich-presence = "1.1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
+# iOS: puts the TV view's window on the AirPlay screen (src/tv.rs).
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = "0.6"
+
 # Apple platforms use the system's dns_sd (mDNSResponder); everything else does mDNS in Rust.
 [target.'cfg(not(target_vendor = "apple"))'.dependencies]
 mdns-sd = "0.21"

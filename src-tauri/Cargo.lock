@@ -636,6 +636,7 @@ dependencies = [
  "mdns-sd",
  "notify",
  "notify-debouncer-mini",
+ "objc2",
  "parking_lot",
  "rayon",
  "reqwest 0.12.28",
