@@ -313,6 +313,12 @@
             With Now Playing open, rotate your iPhone sideways to get the full-screen player with synced lyrics, like Coff-fi's desktop full screen.
             Rotate back to return. Portrait Orientation Lock in Control Center stops the rotation.
           </p>
+          <h3>TV</h3>
+          <label class="switch"><input type="checkbox" bind:checked={s.tv_display} onchange={() => saveSettings(0)} /><span></span> Show Now Playing on the TV while Screen Mirroring</label>
+          <p class="help">
+            Mirror to an Apple TV from Control Center → Screen Mirroring and the TV shows the full-screen player with artwork and synced
+            lyrics, while your iPhone keeps the controls. Sound goes to the TV too. Turn this off to mirror the iPhone screen instead.
+          </p>
         {/if}
       {:else if tab === "integrations"}
         <h3>System media controls</h3>

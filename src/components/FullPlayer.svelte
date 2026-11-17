@@ -7,6 +7,7 @@
   import Lyrics from "./Lyrics.svelte";
   import Scrubber from "./Scrubber.svelte";
   import Transport from "./Transport.svelte";
+  import TvButton from "./TvButton.svelte";
 
   const t = $derived(player.track);
   let root: HTMLDivElement;
@@ -90,6 +91,7 @@
   </div>
 
   <button class="close" title="Close (Esc)" onclick={close}><Icon name="chev-down" size={22} /></button>
+  <div class="tvbtn"><TvButton placement="down" tone="light" /></div>
 
   {#if t}
     <div class="layout">
@@ -250,7 +252,18 @@
     color: #fff !important;
     background: rgba(255, 255, 255, 0.16);
   }
+  .tvbtn {
+    position: absolute;
+    top: 22px;
+    right: 24px;
+    z-index: 2;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.1);
+    backdrop-filter: blur(12px);
+    transition: opacity 0.4s var(--ease);
+  }
   .idle .controls,
+  .idle .tvbtn,
   .idle .close {
     opacity: 0;
     pointer-events: none;

@@ -7,6 +7,7 @@
   import Cover from "./Cover.svelte";
   import RemoteBadge from "./RemoteBadge.svelte";
   import Icon from "./Icon.svelte";
+  import TvButton from "./TvButton.svelte";
   import Scrubber from "./Scrubber.svelte";
   import Transport from "./Transport.svelte";
 
@@ -79,6 +80,7 @@
     <div class="center"><Transport /></div>
 
     <div class="right">
+      <TvButton />
       <button class="icon-btn" class:on={!!remote.target} title="Play on…" onclick={() => (remote.picker = !remote.picker)}><Icon name="devices" /></button>
       <button class="icon-btn" title="Lyrics" onclick={() => (ui.fullscreen = true)}><Icon name="lyrics" /></button>
       <button class="icon-btn" class:on={ui.leftPinned} title="Queue" onclick={() => (ui.leftPinned = !ui.leftPinned)}><Icon name="queue" /></button>
