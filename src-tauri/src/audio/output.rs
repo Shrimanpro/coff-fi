@@ -26,6 +26,13 @@ pub struct Output {
     running: bool,
 }
 
+/// Name of the system's current default output (e.g. an AirPlay speaker or Apple TV once chosen
+/// in Control Center).
+#[cfg(desktop)]
+pub fn default_device_name() -> Option<String> {
+    cpal::default_host().default_output_device().and_then(|d| d.name().ok())
+}
+
 pub fn device_names() -> Vec<String> {
     let host = cpal::default_host();
     host.output_devices().map(|ds| ds.filter_map(|d| d.name().ok()).collect()).unwrap_or_default()

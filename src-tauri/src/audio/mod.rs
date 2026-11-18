@@ -56,6 +56,10 @@ pub enum Cmd {
     /// The app went to the background (true) or came back (false): buffer further ahead and
     /// wake up less often while nobody is looking.
     Background(bool),
+    /// The system's default output changed (desktop). Matters when no device is picked: the
+    /// stream is bound to the device it was opened on, so it's reopened on the new default.
+    #[cfg_attr(mobile, allow(dead_code))]
+    DefaultOutputChanged,
 }
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
@@ -97,12 +101,36 @@ impl Player {
                 Engine::new(conn, rx, q, st, init, Box::new(on_event)).run();
             })
             .expect("spawn player thread");
+        #[cfg(desktop)]
+        watch_default_output(tx.clone());
         Self { tx, queue, status }
     }
 
     pub fn send(&self, c: Cmd) {
         let _ = self.tx.send(c);
     }
+}
+
+/// Polls the system's default output and tells the engine when it changes (switching to AirPlay
+/// in Control Center, plugging in headphones…). CoreAudio and friends don't move an open stream.
+#[cfg(desktop)]
+fn watch_default_output(tx: Sender<Cmd>) {
+    std::thread::Builder::new()
+        .name("default-output".into())
+        .spawn(move || {
+            let mut last = output::default_device_name();
+            loop {
+                std::thread::sleep(Duration::from_millis(1500));
+                let now = output::default_device_name();
+                if now.is_some() && now != last {
+                    last = now;
+                    if tx.send(Cmd::DefaultOutputChanged).is_err() {
+                        return;
+                    }
+                }
+            }
+        })
+        .expect("spawn default-output watcher");
 }
 
 struct Init {
@@ -349,6 +377,18 @@ impl Engine {
         self.out.as_ref().map_or(48000, |o| o.rate)
     }
 
+    /// Drops the output stream and reopens it (on `self.device`, or the current default),
+    /// resuming the audible song where it was.
+    fn reopen_output(&mut self) {
+        let pos = self.position();
+        let id = self.audible();
+        let playing = self.playing;
+        self.out = None;
+        if let Some(id) = id {
+            let _ = self.load(id, pos, playing);
+        }
+    }
+
     fn ensure_output(&mut self) -> Result<()> {
         if self.out.is_none() {
             let o = Output::open(self.device.as_deref(), self.volume)?;
@@ -416,15 +456,14 @@ impl Engine {
                     self.rebuild();
                 }
             }
+            Cmd::DefaultOutputChanged => {
+                if self.device.is_none() {
+                    self.reopen_output();
+                }
+            }
             Cmd::Device(d) => {
                 self.device = d;
-                let pos = self.position();
-                let id = self.audible();
-                let playing = self.playing;
-                self.out = None;
-                if let Some(id) = id {
-                    let _ = self.load(id, pos, playing);
-                }
+                self.reopen_output();
             }
             Cmd::StopAfterCurrent(on) => {
                 self.stop_after = on;
