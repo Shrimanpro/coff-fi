@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-queue-edit"
+description = "Enables the queue_edit command without any pre-configured scope."
+commands.allow = ["queue_edit"]
+
+[[permission]]
+identifier = "deny-queue-edit"
+description = "Denies the queue_edit command without any pre-configured scope."
+commands.deny = ["queue_edit"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-offline-clear"
+description = "Enables the offline_clear command without any pre-configured scope."
+commands.allow = ["offline_clear"]
+
+[[permission]]
+identifier = "deny-offline-clear"
+description = "Denies the offline_clear command without any pre-configured scope."
+commands.deny = ["offline_clear"]

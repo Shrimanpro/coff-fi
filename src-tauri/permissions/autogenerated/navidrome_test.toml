@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-navidrome-test"
+description = "Enables the navidrome_test command without any pre-configured scope."
+commands.allow = ["navidrome_test"]
+
+[[permission]]
+identifier = "deny-navidrome-test"
+description = "Denies the navidrome_test command without any pre-configured scope."
+commands.deny = ["navidrome_test"]

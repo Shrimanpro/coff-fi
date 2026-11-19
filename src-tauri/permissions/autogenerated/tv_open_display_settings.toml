@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-tv-open-display-settings"
+description = "Enables the tv_open_display_settings command without any pre-configured scope."
+commands.allow = ["tv_open_display_settings"]
+
+[[permission]]
+identifier = "deny-tv-open-display-settings"
+description = "Denies the tv_open_display_settings command without any pre-configured scope."
+commands.deny = ["tv_open_display_settings"]

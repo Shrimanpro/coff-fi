@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-is-cached"
+description = "Enables the is_cached command without any pre-configured scope."
+commands.allow = ["is_cached"]
+
+[[permission]]
+identifier = "deny-is-cached"
+description = "Denies the is_cached command without any pre-configured scope."
+commands.deny = ["is_cached"]

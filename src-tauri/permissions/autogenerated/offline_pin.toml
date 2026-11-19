@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-offline-pin"
+description = "Enables the offline_pin command without any pre-configured scope."
+commands.allow = ["offline_pin"]
+
+[[permission]]
+identifier = "deny-offline-pin"
+description = "Denies the offline_pin command without any pre-configured scope."
+commands.deny = ["offline_pin"]
