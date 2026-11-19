@@ -12,7 +12,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 use serde::Serialize;
 
-use db::{tracks_where, Track};
+use db::{browse_where as tracks_where, Track};
 
 pub const SMART: [(&str, &str); 5] = [
     ("recent_played", "Recently Played"),
@@ -105,13 +105,13 @@ pub fn smart_tracks(conn: &Connection, id: &str, random: &[i64]) -> Result<Vec<T
     }
 }
 
-/// The library has at least one song.
+/// The library has at least one (non-Spotify) song.
 pub fn has_tracks(conn: &Connection) -> bool {
-    conn.query_row("SELECT EXISTS(SELECT 1 FROM tracks)", [], |r| r.get::<_, bool>(0)).unwrap_or(false)
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM tracks WHERE path NOT LIKE 'spotify:%')", [], |r| r.get::<_, bool>(0)).unwrap_or(false)
 }
 
 pub fn random_ids(conn: &Connection) -> Result<Vec<i64>> {
-    let mut st = conn.prepare(&format!("SELECT id FROM tracks ORDER BY RANDOM() LIMIT {SMART_LIMIT}"))?;
+    let mut st = conn.prepare(&format!("SELECT id FROM lib_tracks ORDER BY RANDOM() LIMIT {SMART_LIMIT}"))?;
     let rows = st.query_map([], |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -147,12 +147,12 @@ pub fn home(conn: &Connection, random: &[i64]) -> Result<Home> {
     let albums = group_tiles(
         conn,
         "album",
-        "SELECT album, album_artist, COUNT(*), MAX(cover) FROM tracks WHERE album != '' GROUP BY album, album_artist ORDER BY album COLLATE NOCASE",
+        "SELECT album, album_artist, COUNT(*), MAX(cover) FROM lib_tracks WHERE album != '' GROUP BY album, album_artist ORDER BY album COLLATE NOCASE",
     )?;
     let artists = group_tiles(
         conn,
         "artist",
-        "SELECT artist, '', COUNT(*), MAX(cover) FROM tracks GROUP BY artist ORDER BY artist COLLATE NOCASE",
+        "SELECT artist, '', COUNT(*), MAX(cover) FROM lib_tracks GROUP BY artist ORDER BY artist COLLATE NOCASE",
     )?;
     let songs = tracks_where(conn, "ORDER BY t.title COLLATE NOCASE", [])?;
     let server_playlists = server_playlists(conn, None)?;
@@ -221,7 +221,7 @@ pub fn search(conn: &Connection, query: &str) -> Result<SearchResults> {
         conn,
         "album",
         &format!(
-            "SELECT album, album_artist, COUNT(*), MAX(cover) FROM tracks WHERE album != '' AND {} GROUP BY album, album_artist
+            "SELECT album, album_artist, COUNT(*), MAX(cover) FROM lib_tracks WHERE album != '' AND {} GROUP BY album, album_artist
              ORDER BY (album LIKE ?1 ESCAPE '\\') DESC, album COLLATE NOCASE LIMIT 16",
             all("album || ' ' || album_artist")
         ),
@@ -231,7 +231,7 @@ pub fn search(conn: &Connection, query: &str) -> Result<SearchResults> {
         conn,
         "artist",
         &format!(
-            "SELECT artist, '', COUNT(*), MAX(cover) FROM tracks WHERE {} GROUP BY artist
+            "SELECT artist, '', COUNT(*), MAX(cover) FROM lib_tracks WHERE {} GROUP BY artist
              ORDER BY (artist LIKE ?1 ESCAPE '\\') DESC, artist COLLATE NOCASE LIMIT 12",
             all("artist")
         ),
@@ -264,7 +264,7 @@ pub fn folder_view(conn: &Connection, path: &str) -> Result<FolderView> {
     let prefix = format!("{path}{MAIN_SEPARATOR}");
     let mut children: BTreeMap<String, (usize, Vec<Option<String>>)> = BTreeMap::new();
     {
-        let mut st = conn.prepare_cached("SELECT dir, cover FROM tracks WHERE substr(dir, 1, ?1) = ?2 ORDER BY path")?;
+        let mut st = conn.prepare_cached("SELECT dir, cover FROM lib_tracks WHERE substr(dir, 1, ?1) = ?2 ORDER BY path")?;
         let rows = st.query_map(rusqlite::params![prefix.chars().count() as i64, prefix], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
         })?;

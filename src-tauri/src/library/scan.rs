@@ -170,7 +170,7 @@ fn excluded(p: &Path, excl: &[PathBuf]) -> bool {
 pub fn scan(conn: &mut Connection, roots: &[String], excluded_dirs: &[String]) -> Result<ScanStats> {
     let excl: Vec<PathBuf> = excluded_dirs.iter().map(PathBuf::from).collect();
     let known: HashMap<String, i64> = {
-        let mut st = conn.prepare("SELECT path, mtime FROM tracks")?;
+        let mut st = conn.prepare("SELECT path, mtime FROM tracks WHERE path NOT LIKE 'spotify:%'")?;
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
@@ -255,7 +255,7 @@ pub fn scan(conn: &mut Connection, roots: &[String], excluded_dirs: &[String]) -
         // Unchanged tracks without embedded art may have gained or lost a folder cover.
         tx.execute(
             "UPDATE tracks SET cover = (SELECT hash FROM folder_covers f WHERE f.dir = tracks.dir)
-             WHERE cover IS NULL OR cover NOT IN (SELECT hash FROM covers WHERE embedded = 1)",
+             WHERE (cover IS NULL OR cover NOT IN (SELECT hash FROM covers WHERE embedded = 1)) AND path NOT LIKE 'spotify:%'",
             [],
         )?;
         tx.execute("DELETE FROM covers WHERE hash NOT IN (SELECT cover FROM tracks WHERE cover IS NOT NULL) AND hash NOT IN (SELECT hash FROM folder_covers)", [])?;

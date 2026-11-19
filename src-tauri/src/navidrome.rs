@@ -278,7 +278,7 @@ pub fn sync(conn: &mut Connection) -> Result<ScanStats> {
     let songs = fetch_songs(&s)?;
     let playlists = fetch_playlists(&s)?;
     let known: HashSet<String> = {
-        let mut st = conn.prepare("SELECT path FROM tracks")?;
+        let mut st = conn.prepare("SELECT path FROM tracks WHERE path NOT LIKE 'spotify:%'")?;
         let rows = st.query_map([], |r| r.get::<_, String>(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };

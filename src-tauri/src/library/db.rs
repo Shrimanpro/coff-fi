@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS tracks(
 CREATE INDEX IF NOT EXISTS tracks_dir ON tracks(dir);
 CREATE INDEX IF NOT EXISTS tracks_album ON tracks(album, album_artist);
 CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(artist);
+-- Library browsing (home, albums, artists, folders, search) shows local / Navidrome songs only;
+-- Spotify rows (queued from the web player) stay reachable by id for the queue and player.
+CREATE VIEW IF NOT EXISTS lib_tracks AS SELECT * FROM tracks WHERE path NOT LIKE 'spotify:%';
 CREATE TABLE IF NOT EXISTS covers(hash TEXT PRIMARY KEY, path TEXT NOT NULL, embedded INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS folder_covers(dir TEXT PRIMARY KEY, hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS plays(track_id INTEGER NOT NULL, ts INTEGER NOT NULL, n INTEGER NOT NULL DEFAULT 1);
@@ -117,6 +120,14 @@ pub fn open(path: &Path) -> Result<Connection> {
 
 pub fn tracks_where(conn: &Connection, clause: &str, p: impl rusqlite::Params) -> Result<Vec<Track>> {
     let sql = format!("SELECT {TRACK_COLS} FROM tracks t {clause}");
+    let mut st = conn.prepare_cached(&sql)?;
+    let rows = st.query_map(p, Track::from_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Like `tracks_where`, over the browsable library (no Spotify rows).
+pub fn browse_where(conn: &Connection, clause: &str, p: impl rusqlite::Params) -> Result<Vec<Track>> {
+    let sql = format!("SELECT {TRACK_COLS} FROM lib_tracks t {clause}");
     let mut st = conn.prepare_cached(&sql)?;
     let rows = st.query_map(p, Track::from_row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
