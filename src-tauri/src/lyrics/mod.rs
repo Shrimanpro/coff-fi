@@ -136,6 +136,8 @@ pub fn get(conn: &Connection, t: &Track, refresh: bool) -> Result<Option<Lyrics>
 fn resolve(conn: &Connection, t: &Track, refresh: bool) -> Result<Option<Lyrics>> {
     let locals = if t.path.starts_with(crate::navidrome::PREFIX) {
         crate::navidrome::lyrics(&t.path).and_then(|text| Lyrics::from_text("Navidrome", &text)).into_iter().collect()
+    } else if t.path.starts_with(crate::spotify::PREFIX) {
+        Vec::new()
     } else {
         local(Path::new(&t.path))
     };

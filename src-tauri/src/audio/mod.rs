@@ -56,10 +56,25 @@ pub enum Cmd {
     /// The app went to the background (true) or came back (false): buffer further ahead and
     /// wake up less often while nobody is looking.
     Background(bool),
+    /// Progress reported by the external (Spotify) player for `uri`.
+    ExtState { uri: String, position: f64, duration: f64, playing: bool },
+    /// The external player finished `uri`.
+    ExtEnded(String),
     /// The system's default output changed (desktop). Matters when no device is picked: the
     /// stream is bound to the device it was opened on, so it's reopened on the new default.
     #[cfg_attr(mobile, allow(dead_code))]
     DefaultOutputChanged,
+}
+
+/// What the external (Spotify web) player should do. The engine stays the single owner of the
+/// queue; the external player only ever plays the one track it is told to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExtCmd {
+    Play { uri: String, start: f64, play: bool },
+    Pause,
+    Resume,
+    Seek(f64),
+    Volume(f32),
 }
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
@@ -78,6 +93,8 @@ pub enum Event {
     Error(String),
     /// The "stop after this song" sleep timer fired.
     Slept,
+    /// A command for the external (Spotify) player.
+    External(ExtCmd),
 }
 
 #[derive(Clone)]
@@ -246,6 +263,23 @@ impl Src {
     }
 }
 
+/// Boundary id: the decoded audio ends here and the queue moves on to an external track.
+const EXT_NEXT: i64 = -2;
+/// How long the external player's state reports are ignored after commanding it.
+const EXT_SETTLE: Duration = Duration::from_millis(1500);
+
+/// A track that's playing in the external (Spotify) player rather than through our output.
+struct Ext {
+    id: i64,
+    uri: String,
+    duration: f64,
+    /// Position at `at`, extrapolated while playing.
+    position: f64,
+    at: Instant,
+    /// When we last commanded the external player; its reports lag behind for a moment.
+    cmd_at: Instant,
+}
+
 struct Boundary {
     at: u64,
     id: i64,
@@ -281,6 +315,7 @@ struct Engine {
     mix: Vec<f32>,
     xbuf: Vec<f32>,
     background: bool,
+    ext: Option<Ext>,
 }
 
 /// How far ahead of the device the engine decodes, in seconds.
@@ -319,6 +354,7 @@ impl Engine {
             mix: Vec::new(),
             xbuf: Vec::new(),
             background: false,
+            ext: None,
         }
     }
 
@@ -333,7 +369,9 @@ impl Engine {
                 self.handle(c);
             }
             if self.playing {
-                self.fill();
+                if self.ext.is_none() {
+                    self.fill();
+                }
                 self.track_position();
             }
             if let Some(o) = &mut self.out {
@@ -353,6 +391,9 @@ impl Engine {
     /// once it is half drained, notice a track boundary, or count a play. Commands still wake
     /// it immediately through the channel.
     fn wait(&self) -> Duration {
+        if self.ext.is_some() {
+            return Duration::from_millis(250);
+        }
         let (true, Some(o)) = (self.playing, &self.out) else { return Duration::from_millis(250) };
         if !o.flushed() {
             return Duration::from_millis(5);
@@ -380,6 +421,12 @@ impl Engine {
     /// Drops the output stream and reopens it (on `self.device`, or the current default),
     /// resuming the audible song where it was.
     fn reopen_output(&mut self) {
+        if self.ext.is_some() {
+            // Spotify has its own output; ours is reopened on the next local track.
+            self.out = None;
+            self.publish(true);
+            return;
+        }
         let pos = self.position();
         let id = self.audible();
         let playing = self.playing;
@@ -435,6 +482,7 @@ impl Engine {
             }
             Cmd::Volume(v) => {
                 self.volume = v;
+                (self.emit)(Event::External(ExtCmd::Volume(v)));
                 if let Some(o) = &self.out {
                     o.set_volume(v);
                 }
@@ -473,6 +521,22 @@ impl Engine {
                 }
             }
             Cmd::Background(on) => self.background = on,
+            Cmd::ExtState { uri, position, duration, playing } => {
+                if let Some(e) = self.ext.as_mut().filter(|e| e.uri == uri && e.cmd_at.elapsed() > EXT_SETTLE) {
+                    e.position = position;
+                    e.at = Instant::now();
+                    if duration > 0.0 {
+                        e.duration = duration;
+                    }
+                    // Paused/resumed from the Spotify window itself.
+                    self.playing = playing;
+                }
+            }
+            Cmd::ExtEnded(uri) => {
+                if self.ext.as_ref().is_some_and(|e| e.uri == uri) {
+                    self.ext_ended();
+                }
+            }
             Cmd::QueueChanged => {
                 // If the next track was already pre-buffered, make sure it is still the right one.
                 let expected = self.queue.lock().peek_next();
@@ -514,6 +578,13 @@ impl Engine {
     }
 
     fn load(&mut self, id: i64, start: f64, play: bool) -> Result<()> {
+        let t = db::track(&self.conn, id)?.ok_or_else(|| anyhow!("track {id} is no longer in the library"))?;
+        if t.path.starts_with(crate::spotify::PREFIX) {
+            return Ok(self.load_ext(id, t.path, t.duration, start, play));
+        }
+        if self.ext.take().is_some() {
+            (self.emit)(Event::External(ExtCmd::Pause));
+        }
         self.ensure_output()?;
         let (src, actual, duration) = self.open_src(id, start)?;
         if let Some(o) = &mut self.out {
@@ -536,8 +607,54 @@ impl Engine {
         Ok(())
     }
 
+    /// Hands playback to the external (Spotify) player: our own output goes quiet.
+    fn load_ext(&mut self, id: i64, uri: String, duration: f64, start: f64, play: bool) {
+        if let Some(o) = &mut self.out {
+            o.set_playing(false);
+            o.flush();
+        }
+        let changed = self.current() != Some(id);
+        self.cur = None;
+        self.xf = None;
+        self.gap = 0;
+        self.ended = false;
+        self.bounds.clear();
+        let same = self.ext.as_ref().is_some_and(|e| e.id == id);
+        self.ext = Some(Ext { id, uri: uri.clone(), duration, position: start, at: Instant::now(), cmd_at: Instant::now() });
+        if changed || start < 0.05 {
+            self.counted = false;
+        }
+        if changed {
+            (self.emit)(Event::Track(Some(id)));
+        }
+        let cmd = if same && start > 0.05 { ExtCmd::Seek(start) } else { ExtCmd::Play { uri, start, play } };
+        (self.emit)(Event::External(cmd));
+        if same && start > 0.05 {
+            (self.emit)(Event::External(if play { ExtCmd::Resume } else { ExtCmd::Pause }));
+        }
+        self.playing = play;
+    }
+
+    /// The external track finished: move on like a decoded track reaching its end.
+    fn ext_ended(&mut self) {
+        if std::mem::take(&mut self.stop_after) {
+            let next = self.queue.lock().advance();
+            match next {
+                Some(n) => self.handle(Cmd::Load { id: n, start: 0.0, play: false }),
+                None => self.stop(),
+            }
+            (self.emit)(Event::Slept);
+            return;
+        }
+        let next = self.queue.lock().advance();
+        self.load_or_stop(next);
+    }
+
     /// Re-decodes from the current position (used when buffered audio is stale).
     fn rebuild(&mut self) {
+        if self.ext.is_some() {
+            return;
+        }
         if let Some(id) = self.audible() {
             let pos = self.position();
             if let Err(e) = self.load(id, pos, self.playing) {
@@ -547,6 +664,14 @@ impl Engine {
     }
 
     fn seek(&mut self, s: f64) {
+        if let Some(e) = &mut self.ext {
+            let s = s.clamp(0.0, (e.duration - 0.5).max(0.0));
+            e.position = s;
+            e.at = Instant::now();
+            e.cmd_at = Instant::now();
+            (self.emit)(Event::External(ExtCmd::Seek(s)));
+            return;
+        }
         let Some(id) = self.audible() else { return };
         let dur = self.bounds.front().map_or(0.0, |b| b.duration);
         let s = s.clamp(0.0, (dur - 0.25).max(0.0));
@@ -556,6 +681,17 @@ impl Engine {
     }
 
     fn set_playing(&mut self, on: bool) {
+        if let Some(e) = &mut self.ext {
+            if on != self.playing {
+                // Freeze or restart the extrapolated position.
+                e.position = Self::ext_pos(e, self.playing);
+                e.at = Instant::now();
+                e.cmd_at = Instant::now();
+                (self.emit)(Event::External(if on { ExtCmd::Resume } else { ExtCmd::Pause }));
+            }
+            self.playing = on;
+            return;
+        }
         if on && self.bounds.is_empty() {
             let id = self.queue.lock().current();
             if let Some(id) = id {
@@ -570,6 +706,9 @@ impl Engine {
     }
 
     fn stop(&mut self) {
+        if self.ext.take().is_some() {
+            (self.emit)(Event::External(ExtCmd::Pause));
+        }
         if let Some(o) = &mut self.out {
             o.set_playing(false);
             o.flush();
@@ -586,7 +725,20 @@ impl Engine {
         self.bounds.front().map(|b| b.id)
     }
 
+    /// The track being heard, whichever player is producing it.
+    fn current(&self) -> Option<i64> {
+        self.ext.as_ref().map(|e| e.id).or_else(|| self.audible())
+    }
+
+    fn ext_pos(e: &Ext, playing: bool) -> f64 {
+        let p = e.position + if playing { e.at.elapsed().as_secs_f64() } else { 0.0 };
+        if e.duration > 0.0 { p.min(e.duration) } else { p }
+    }
+
     fn position(&self) -> f64 {
+        if let Some(e) = &self.ext {
+            return Self::ext_pos(e, self.playing);
+        }
         let (Some(b), Some(o)) = (self.bounds.front(), &self.out) else { return 0.0 };
         let played = o.played().saturating_sub(b.at);
         (b.start + played as f64 / o.rate as f64 * self.cfg.speed as f64).min(b.duration)
@@ -597,6 +749,9 @@ impl Engine {
             return None;
         }
         let next = self.queue.lock().peek_next()?;
+        if self.is_ext(next) {
+            return None;
+        }
         match self.open_src(next, 0.0) {
             Ok(s) => Some(s),
             Err(e) => {
@@ -604,6 +759,10 @@ impl Engine {
                 None
             }
         }
+    }
+
+    fn is_ext(&self, id: i64) -> bool {
+        db::track(&self.conn, id).ok().flatten().is_some_and(|t| t.path.starts_with(crate::spotify::PREFIX))
     }
 
     fn fill(&mut self) {
@@ -672,7 +831,9 @@ impl Engine {
                         None => {
                             self.cur = None;
                             self.ended = true;
-                            self.bounds.push_back(Boundary { at, id: -1, start: 0.0, duration: 0.0 });
+                            let ext_next = !self.stop_after && self.queue.lock().peek_next().is_some_and(|n| self.is_ext(n));
+                            let id = if ext_next { EXT_NEXT } else { -1 };
+                            self.bounds.push_back(Boundary { at, id, start: 0.0, duration: 0.0 });
                         }
                     }
                 }
@@ -698,12 +859,27 @@ impl Engine {
 
     /// Advances the audible track as the device plays past buffered boundaries.
     fn track_position(&mut self) {
+        if let Some(e) = &self.ext {
+            let (id, dur) = (e.id, e.duration);
+            if !self.counted && dur > 0.0 && self.position() >= (dur * 0.5).min(30.0) {
+                self.counted = true;
+                (self.emit)(Event::Played(id));
+            }
+            return;
+        }
         let Some(o) = &self.out else { return };
         let played = o.played();
         while self.bounds.len() > 1 && played >= self.bounds[1].at {
             self.bounds.pop_front();
             let id = self.bounds[0].id;
             self.counted = false;
+            if id == EXT_NEXT {
+                // Our audio has drained; the next song plays in Spotify.
+                self.ended = false;
+                let next = self.queue.lock().advance();
+                self.load_or_stop(next);
+                return;
+            }
             if id < 0 {
                 if std::mem::take(&mut self.stop_after) {
                     // Sleep timer: park on the next song, paused, instead of unloading.
@@ -735,10 +911,10 @@ impl Engine {
 
     fn publish(&mut self, force: bool) {
         let st = Status {
-            track_id: self.audible().filter(|&i| i >= 0),
+            track_id: self.current().filter(|&i| i >= 0),
             playing: self.playing,
             position: self.position(),
-            duration: self.bounds.front().map_or(0.0, |b| b.duration),
+            duration: self.ext.as_ref().map_or_else(|| self.bounds.front().map_or(0.0, |b| b.duration), |e| e.duration),
         };
         *self.status.write() = st.clone();
         let due = self.playing && self.last_emit.elapsed() >= HEARTBEAT;

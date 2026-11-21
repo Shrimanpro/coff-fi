@@ -24,6 +24,9 @@ fn source_bytes(conn: &Connection, hash: &str) -> Result<Vec<u8>> {
         // Saved with an offline download, or from the server.
         return crate::offline::cover(id).map_or_else(|| crate::navidrome::cover_bytes(id), Ok);
     }
+    if let Some(url) = path.strip_prefix(crate::spotify::COVER_PREFIX) {
+        return crate::spotify::cover_bytes(url);
+    }
     if !embedded {
         return Ok(std::fs::read(&path)?);
     }

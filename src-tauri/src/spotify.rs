@@ -1,0 +1,450 @@
+//! Spotify through the official web player.
+//!
+//! open.spotify.com runs in its own (normally hidden) webview window and plays its own
+//! DRM-protected audio; coff-fi never sees that audio. An injected bridge script
+//! (`spotify-bridge/bridge.js`) drives the player and reads search/library data through the web
+//! player's internal APIs, and reports back through the `spotify_event` command, the only command
+//! that window is allowed to call (see `capabilities/spotify.json`).
+//!
+//! With the `spotify_adblock` setting on, the bridge also starts `spotify-bridge/adblock.js`
+//! (injected alongside it), which rewrites the track-playback state machine so playback skips
+//! ad states, and mutes any ad that still plays.
+//!
+//! Spotify tracks join the active library database as rows whose path is the track URI
+//! (`spotify:track:…`), so the queue, history and UI treat them like any other track. The audio
+//! engine recognises those paths and plays them in "external" mode (see `audio::ExtCmd`).
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, LazyLock, OnceLock};
+use std::time::Duration;
+
+use anyhow::{bail, Result};
+use parking_lot::Mutex;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+
+use crate::audio::{Cmd, ExtCmd};
+use crate::library::db;
+use crate::{err, AppState, Res};
+
+/// Track paths of Spotify rows.
+pub const PREFIX: &str = "spotify:";
+/// `covers.path` of Spotify album art: the image URL follows.
+pub const COVER_PREFIX: &str = "spotify-img:";
+
+pub const LABEL: &str = "spotify";
+const HOME: &str = "https://open.spotify.com/";
+/// WKWebView's default UA has no `Version/… Safari/…` suffix, so Spotify doesn't recognise it
+/// as Safari and won't offer FairPlay playback. Present a Safari UA instead.
+const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15";
+/// The ad blocker defines `window.__coffiAdblock` and waits; the bridge starts it on request.
+const BRIDGE: &str = concat!(include_str!("../../spotify-bridge/adblock.js"), "\n", include_str!("../../spotify-bridge/bridge.js"));
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpTrack {
+    pub uri: String,
+    pub title: String,
+    pub artists: Vec<String>,
+    pub album: String,
+    pub album_uri: Option<String>,
+    pub duration_ms: u64,
+    pub art: Option<String>,
+    #[serde(default = "yes")]
+    pub playable: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpPage {
+    pub items: Vec<SpTrack>,
+    pub total: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpPlaylist {
+    pub uri: String,
+    pub name: String,
+    pub image: Option<String>,
+    pub count: u64,
+    pub owner: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct SpStatus {
+    /// The bridge found the web player's internals.
+    pub ready: bool,
+    pub logged_in: bool,
+    /// Spotify is playing an ad (free tier).
+    pub ad: bool,
+}
+
+#[derive(Default)]
+struct Ctl {
+    pending: Mutex<HashMap<u64, mpsc::Sender<Result<Value, String>>>>,
+    next_id: AtomicU64,
+    ready: AtomicBool,
+    logged_in: AtomicBool,
+    ad: AtomicBool,
+}
+
+static CTL: LazyLock<Ctl> = LazyLock::new(Ctl::default);
+
+fn status() -> SpStatus {
+    SpStatus { ready: CTL.ready.load(Ordering::Acquire), logged_in: CTL.logged_in.load(Ordering::Acquire), ad: CTL.ad.load(Ordering::Acquire) }
+}
+
+// ---------- window ----------
+
+#[cfg(mobile)]
+pub fn open_window(_app: &AppHandle, _visible: bool) -> tauri::Result<()> {
+    Ok(())
+}
+
+#[cfg(desktop)]
+pub fn open_window(app: &AppHandle, visible: bool) -> tauri::Result<()> {
+    if let Some(w) = app.get_webview_window(LABEL) {
+        if visible {
+            w.show()?;
+            w.set_focus()?;
+        }
+        return Ok(());
+    }
+    let w = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(HOME.parse().expect("valid url")))
+        .title("Spotify — Coff-fi")
+        .inner_size(1100.0, 760.0)
+        .visible(visible)
+        .user_agent(UA)
+        .initialization_script(BRIDGE)
+        .build()?;
+    #[cfg(target_os = "macos")]
+    keep_running(&w);
+    // Closing only hides it: the player has to keep running for playback to continue.
+    let w2 = w.clone();
+    w.on_window_event(move |e| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+            api.prevent_close();
+            let _ = w2.hide();
+        }
+    });
+    Ok(())
+}
+
+/// WebKit suspends pages in hidden windows (timers, and with them the bridge and the end-of-track
+/// detection), so the hidden player must be told to keep running.
+#[cfg(target_os = "macos")]
+fn keep_running(w: &tauri::WebviewWindow) {
+    use objc2::runtime::{AnyObject, Bool, Sel};
+    use objc2::{msg_send, sel};
+
+    let res = w.with_webview(|pv| unsafe {
+        let wk = pv.inner() as *mut AnyObject;
+        if wk.is_null() {
+            return;
+        }
+        let responds = |obj: *mut AnyObject, s: Sel| -> bool {
+            let r: Bool = msg_send![obj, respondsToSelector: s];
+            r.as_bool()
+        };
+        let cfg: *mut AnyObject = msg_send![wk, configuration];
+        let prefs: *mut AnyObject = msg_send![cfg, preferences];
+        // Public (macOS 14+): WKInactiveSchedulingPolicyNone = 2. The default suspends the page.
+        if responds(prefs, sel!(setInactiveSchedulingPolicy:)) {
+            let _: () = msg_send![prefs, setInactiveSchedulingPolicy: 2isize];
+        }
+        // Private switches for the same throttling, guarded since WebKit may drop them.
+        if responds(prefs, sel!(_setHiddenPageDOMTimerThrottlingEnabled:)) {
+            let _: () = msg_send![prefs, _setHiddenPageDOMTimerThrottlingEnabled: Bool::NO];
+        }
+        if responds(prefs, sel!(_setPageVisibilityBasedProcessSuppressionEnabled:)) {
+            let _: () = msg_send![prefs, _setPageVisibilityBasedProcessSuppressionEnabled: Bool::NO];
+        }
+        if responds(wk, sel!(_setWindowOcclusionDetectionEnabled:)) {
+            let _: () = msg_send![wk, _setWindowOcclusionDetectionEnabled: Bool::NO];
+        }
+    });
+    if let Err(e) = res {
+        eprintln!("[spotify] couldn't adjust web view scheduling: {e}");
+    }
+}
+
+fn eval(app: &AppHandle, msg: &Value) -> Result<()> {
+    let Some(w) = app.get_webview_window(LABEL) else { bail!("the Spotify window isn't open") };
+    w.eval(format!("window.__coffi && window.__coffi.cmd({msg})"))?;
+    Ok(())
+}
+
+/// Fire-and-forget command to the bridge.
+fn send(app: &AppHandle, op: &str, args: Value) {
+    if let Err(e) = eval(app, &json!({ "op": op, "args": args })) {
+        eprintln!("[spotify] {op}: {e}");
+    }
+}
+
+/// A command whose result we wait for (runs off the main thread: the eval needs it).
+async fn request(app: &AppHandle, op: &str, args: Value) -> Res<Value> {
+    if !CTL.ready.load(Ordering::Acquire) {
+        return Err("Spotify isn't ready. Open the Spotify window from Settings and sign in.".into());
+    }
+    let id = CTL.next_id.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = mpsc::channel();
+    CTL.pending.lock().insert(id, tx);
+    if let Err(e) = eval(app, &json!({ "id": id, "op": op, "args": args })) {
+        CTL.pending.lock().remove(&id);
+        return Err(err(e));
+    }
+    let res = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(REQUEST_TIMEOUT)).await.map_err(err)?;
+    CTL.pending.lock().remove(&id);
+    match res {
+        Ok(r) => r,
+        Err(_) => Err(format!("Spotify didn't answer ({op})")),
+    }
+}
+
+/// Engine → web player.
+pub fn command(app: &AppHandle, c: ExtCmd) {
+    match c {
+        ExtCmd::Play { uri, start, play } => send(app, "play", json!({ "uri": uri, "start": start, "play": play })),
+        ExtCmd::Pause => send(app, "pause", Value::Null),
+        ExtCmd::Resume => send(app, "resume", Value::Null),
+        ExtCmd::Seek(s) => send(app, "seek", json!({ "position": s })),
+        ExtCmd::Volume(v) => send(app, "volume", json!({ "volume": v })),
+    }
+}
+
+// ---------- events from the bridge ----------
+
+#[derive(Deserialize)]
+struct BridgeState {
+    uri: Option<String>,
+    playing: bool,
+    position: f64,
+    duration: f64,
+    ad: bool,
+    ours: bool,
+}
+
+#[tauri::command]
+pub fn spotify_event(app: AppHandle, payload: Value) {
+    let kind = payload.get("kind").and_then(Value::as_str).unwrap_or_default();
+    let data = payload.get("data").cloned().unwrap_or(Value::Null);
+    match kind {
+        "ready" => {
+            let logged_in = data.get("loggedIn").and_then(Value::as_bool).unwrap_or(false);
+            CTL.logged_in.store(logged_in, Ordering::Release);
+            CTL.ready.store(logged_in, Ordering::Release);
+            let _ = app.emit("spotify://status", status());
+            on_ready(&app);
+        }
+        "reply" => {
+            let id = data.get("id").and_then(Value::as_u64);
+            let tx = id.and_then(|id| CTL.pending.lock().remove(&id));
+            if let Some(tx) = tx {
+                let ok = data.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                let body = data.get("data").cloned().unwrap_or(Value::Null);
+                let _ = tx.send(if ok { Ok(body) } else { Err(body.as_str().unwrap_or("Spotify error").to_string()) });
+            }
+        }
+        "state" => {
+            let Ok(s) = serde_json::from_value::<BridgeState>(data) else { return };
+            if CTL.ad.swap(s.ad, Ordering::AcqRel) != s.ad {
+                let _ = app.emit("spotify://status", status());
+            }
+            if let (Some(uri), true, false) = (s.uri, s.ours, s.ad) {
+                let st = app.state::<AppState>();
+                st.player.send(Cmd::ExtState { uri, position: s.position, duration: s.duration, playing: s.playing });
+            }
+        }
+        "ended" => {
+            if let Some(uri) = data.get("uri").and_then(Value::as_str) {
+                app.state::<AppState>().player.send(Cmd::ExtEnded(uri.to_string()));
+            }
+        }
+        "error" => eprintln!("[spotify] bridge: {data}"),
+        "adblock" => eprintln!("[spotify] adblock: {data}"),
+        "timing" => eprintln!("[spotify] playback started: {data}"),
+        #[cfg(debug_assertions)]
+        "repl" => eprintln!("[spotify] {payload}"),
+        _ => {}
+    }
+}
+
+/// The web player (re)loaded: if one of its tracks should be playing, start it again there.
+fn on_ready(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let (volume, adblock) = {
+        let s = st.settings.read();
+        (s.volume, s.spotify_adblock)
+    };
+    send(app, "volume", json!({ "volume": volume }));
+    if adblock {
+        start_adblock(app);
+    }
+    let status = st.player.status.read().clone();
+    let Some(id) = status.track_id else { return };
+    let Some(t) = db::track(&st.db.lock(), id).ok().flatten() else { return };
+    if t.path.starts_with(PREFIX) {
+        command(app, ExtCmd::Play { uri: t.path, start: status.position, play: status.playing });
+    }
+}
+
+fn start_adblock(app: &AppHandle) {
+    send(app, "adblock", Value::Null);
+}
+
+/// The ad blocker setting changed. Turning it on starts it in the running player; turning it off
+/// reloads the player, since the changes it made live in the page.
+#[cfg(desktop)]
+pub fn set_adblock(app: &AppHandle, on: bool) {
+    if on {
+        if CTL.ready.load(Ordering::Acquire) {
+            start_adblock(app);
+        }
+    } else if let Some(w) = app.get_webview_window(LABEL) {
+        match HOME.parse() {
+            Ok(url) => {
+                if let Err(e) = w.navigate(url) {
+                    eprintln!("[spotify] reload: {e}");
+                }
+                CTL.ready.store(false, Ordering::Release);
+                let _ = app.emit("spotify://status", status());
+            }
+            Err(e) => eprintln!("[spotify] reload: {e}"),
+        }
+    }
+}
+
+// ---------- library rows ----------
+
+fn cover_hash(url: &str) -> String {
+    format!("sp{:016x}", xxhash_rust::xxh3::xxh3_64(url.as_bytes()))
+}
+
+/// Adds (or refreshes) rows for Spotify tracks in the active database; returns their ids in order.
+pub fn ensure_rows(conn: &mut Connection, tracks: &[SpTrack]) -> Result<Vec<i64>> {
+    let tx = conn.transaction()?;
+    let mut ids = Vec::with_capacity(tracks.len());
+    {
+        let mut up = tx.prepare(
+            "INSERT INTO tracks(path, dir, mtime, title, artist, album, album_artist, duration, codec, cover, added_at)
+             VALUES(?1, 'Spotify', 0, ?2, ?3, ?4, ?5, ?6, 'spotify', ?7, ?8)
+             ON CONFLICT(path) DO UPDATE SET title = excluded.title, artist = excluded.artist, album = excluded.album,
+               album_artist = excluded.album_artist, duration = excluded.duration, cover = excluded.cover
+             RETURNING id",
+        )?;
+        let mut cover = tx.prepare("INSERT OR IGNORE INTO covers(hash, path, embedded) VALUES(?1, ?2, 0)")?;
+        let now = db::now();
+        for t in tracks {
+            if !t.uri.starts_with("spotify:track:") {
+                continue;
+            }
+            let hash = t.art.as_deref().map(|u| {
+                let h = cover_hash(u);
+                let _ = cover.execute(params![h, format!("{COVER_PREFIX}{u}")]);
+                h
+            });
+            let artist = if t.artists.is_empty() { "Unknown Artist".to_string() } else { t.artists.join(", ") };
+            let album_artist = t.artists.first().cloned().unwrap_or_else(|| artist.clone());
+            let album = if t.album.is_empty() { "Unknown Album".to_string() } else { t.album.clone() };
+            let id: i64 = up.query_row(params![t.uri, t.title, artist, album, album_artist, t.duration_ms as f64 / 1000.0, hash, now], |r| r.get(0))?;
+            ids.push(id);
+        }
+    }
+    tx.commit()?;
+    Ok(ids)
+}
+
+/// Album art for a Spotify cover row. Only Spotify's image CDN is fetched.
+pub fn cover_bytes(url: &str) -> Result<Vec<u8>> {
+    static C: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    let host = reqwest::Url::parse(url)?.host_str().unwrap_or_default().to_string();
+    if !(host.ends_with(".scdn.co") || host.ends_with(".spotifycdn.com")) {
+        bail!("not a Spotify image: {host}");
+    }
+    let c = C.get_or_init(|| reqwest::blocking::Client::builder().timeout(Duration::from_secs(20)).build().expect("http client"));
+    Ok(c.get(url).send()?.error_for_status()?.bytes()?.to_vec())
+}
+
+// ---------- commands for the app UI ----------
+
+#[tauri::command]
+pub fn spotify_status() -> SpStatus {
+    status()
+}
+
+#[tauri::command]
+pub fn spotify_show(app: AppHandle) -> Res<()> {
+    open_window(&app, true).map_err(err)
+}
+
+#[tauri::command]
+pub async fn spotify_search(app: AppHandle, query: String, limit: Option<u32>) -> Res<Vec<SpTrack>> {
+    let v = request(&app, "search", json!({ "query": query, "limit": limit.unwrap_or(20) })).await?;
+    serde_json::from_value(v).map_err(err)
+}
+
+#[tauri::command]
+pub async fn spotify_liked(app: AppHandle, offset: u32, limit: u32) -> Res<SpPage> {
+    let v = request(&app, "liked", json!({ "offset": offset, "limit": limit })).await?;
+    serde_json::from_value(v).map_err(err)
+}
+
+#[tauri::command]
+pub async fn spotify_playlists(app: AppHandle) -> Res<Vec<SpPlaylist>> {
+    let v = request(&app, "playlists", Value::Null).await?;
+    serde_json::from_value(v).map_err(err)
+}
+
+#[tauri::command]
+pub async fn spotify_playlist(app: AppHandle, uri: String, offset: u32, limit: u32) -> Res<SpPage> {
+    let v = request(&app, "playlist", json!({ "uri": uri, "offset": offset, "limit": limit })).await?;
+    serde_json::from_value(v).map_err(err)
+}
+
+/// Plays or enqueues Spotify tracks through coff-fi's queue. `mode`: "play" | "next" | "queue".
+#[tauri::command]
+pub fn spotify_play(app: AppHandle, st: State<AppState>, tracks: Vec<SpTrack>, start: usize, name: String, mode: String) -> Res<()> {
+    let tracks: Vec<SpTrack> = tracks.into_iter().filter(|t| t.playable).collect();
+    let ids = ensure_rows(&mut st.db.lock(), &tracks).map_err(err)?;
+    let _ = app.emit("library://changed", ());
+    match mode.as_str() {
+        "play" => crate::play_tracks(app, st, ids, start.min(tracks.len().saturating_sub(1)), name),
+        m => crate::enqueue(app, st, ids, m == "next"),
+    }
+}
+
+/// Debug builds only: evaluates `$COFFI_REPL` (a file path) in the Spotify window whenever the
+/// file changes. The script reports back through `spotify_event` (kind "repl"). Used for
+/// reverse engineering the web player.
+#[cfg(debug_assertions)]
+pub fn dev_repl(app: &AppHandle) {
+    let Ok(path) = std::env::var("COFFI_REPL") else { return };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut last = None;
+        loop {
+            std::thread::sleep(Duration::from_millis(700));
+            let Ok(m) = std::fs::metadata(&path).and_then(|m| m.modified()) else { continue };
+            if last == Some(m) {
+                continue;
+            }
+            last = Some(m);
+            let Ok(js) = std::fs::read_to_string(&path) else { continue };
+            // A first line of `//@main` runs the snippet in coff-fi's own window instead
+            // (it reports through the same channel, which that window may also call).
+            let label = if js.starts_with("//@main") { "main" } else { LABEL };
+            if let Some(w) = app.get_webview_window(label) {
+                let wrapped = format!(
+                    "(async()=>{{const out=(d)=>window.__TAURI_INTERNALS__.invoke('spotify_event',{{payload:{{kind:'repl',data:d}}}});try{{out(await (async()=>{{{js}\n}})())}}catch(e){{out('ERR '+e+' '+(e&&e.stack))}}}})()"
+                );
+                let _ = w.eval(&wrapped);
+            }
+        }
+    });
+}

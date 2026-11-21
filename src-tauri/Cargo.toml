@@ -49,6 +49,7 @@ discord-rich-presence = "1.1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
+# macOS: keeps the hidden Spotify web player running (WKWebView scheduling preferences).
 # iOS: puts the TV view's window on the AirPlay screen (src/tv.rs).
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = "0.6"

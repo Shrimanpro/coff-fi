@@ -23,6 +23,11 @@ pub struct Decoder {
 impl Decoder {
     pub fn open(path: &Path) -> Result<Self> {
         let p = path.to_string_lossy();
+        // Spotify tracks are played by the web player, never decoded here (the engine's external
+        // mode handles them); reaching this is a bug, so fail loudly instead of opening a file.
+        if p.starts_with(crate::spotify::PREFIX) {
+            anyhow::bail!("Spotify tracks can't be decoded locally");
+        }
         // A downloaded copy first, then the queue cache, then the network.
         let cached = crate::navidrome::song_id(&p).and_then(|id| crate::offline::file(id).or_else(|| crate::cache::cached(id)));
         let src: Box<dyn MediaSource> = if let Some(file) = cached {

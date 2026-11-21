@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "spotify",
+  "description": "Spotify web player window: may only report events back to coff-fi",
+  "windows": ["spotify"],
+  "remote": { "urls": ["https://open.spotify.com/*", "https://*.spotify.com/*"] },
+  "platforms": ["macOS", "windows", "linux"],
+  "permissions": ["allow-spotify-event"]
+}

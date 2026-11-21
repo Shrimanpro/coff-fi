@@ -10,6 +10,7 @@ mod offline;
 mod queue;
 mod remote;
 mod settings;
+mod spotify;
 mod tv;
 
 use std::cell::RefCell;
@@ -131,6 +132,10 @@ fn set_settings(app: AppHandle, st: State<AppState>, settings: Settings) -> Res<
         // Off the main thread: finding the TV screen waits on it.
         let (h, on) = (app.clone(), s.tv_display);
         std::thread::spawn(move || tv::set_armed(&h, on));
+    }
+    #[cfg(desktop)]
+    if s.spotify_adblock != old.spotify_adblock {
+        spotify::set_adblock(&app, s.spotify_adblock);
     }
     let remote_changed = s.remote != old.remote;
     let mode = (s.volume, s.shuffle, s.repeat) != (old.volume, old.shuffle, old.repeat);
@@ -937,6 +942,7 @@ fn on_player_event(app: &AppHandle, e: Event) {
         Event::Error(msg) => {
             let _ = app.emit("app://error", msg);
         }
+        Event::External(c) => spotify::command(app, c),
         Event::Slept => {
             *st.sleep.lock() = SleepState { mode: "off".into(), until: None };
             let _ = app.emit("sleep://changed", st.sleep.lock().clone());
@@ -1251,6 +1257,12 @@ pub fn run() {
             remote::init(app.handle());
             // Desktop: "Show on TV" starts off each launch. iOS: follows the `tv_display` setting.
             tv::init(app.handle(), cfg!(target_os = "ios") && st.settings.read().tv_display);
+            #[cfg(desktop)]
+            if let Err(e) = spotify::open_window(app.handle(), std::env::var("COFFI_SPOTIFY_VISIBLE").is_ok()) {
+                eprintln!("[spotify] couldn't open web player window: {e}");
+            }
+            #[cfg(debug_assertions)]
+            spotify::dev_repl(app.handle());
             // Debug builds only: COFFI_EVAL=<js> runs a script in the webview after launch, to drive
             // the UI in the simulator (e.g. `SIMCTL_CHILD_COFFI_EVAL=... xcrun simctl launch`).
             #[cfg(debug_assertions)]
@@ -1306,11 +1318,19 @@ pub fn run() {
             remote_connect,
             remote_disconnect,
             remote_call,
+            spotify::spotify_event,
+            spotify::spotify_status,
+            spotify::spotify_show,
+            spotify::spotify_search,
+            spotify::spotify_liked,
+            spotify::spotify_playlists,
+            spotify::spotify_playlist,
+            spotify::spotify_play,
+            tv::tv_state,
             offline::offline_status,
             offline::offline_pin,
             offline::offline_clear,
             offline::offline_tracks,
-            tv::tv_state,
             tv::tv_set,
             tv::tv_open_display_settings,
         ])
