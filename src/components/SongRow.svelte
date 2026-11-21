@@ -12,9 +12,11 @@
     showAlbum = true,
     onplay,
     flash = false,
-  }: { track: Track; index: number; showArt?: boolean; showAlbum?: boolean; onplay: () => void; flash?: boolean } = $props();
+    onmenu,
+  }: { track: Track; index: number; showArt?: boolean; showAlbum?: boolean; onplay: () => void; flash?: boolean; onmenu?: (e: MouseEvent) => void } = $props();
 
-  const current = $derived(player.status.track_id === track.id);
+  // Rows not in the library (Spotify browse lists, negative ids) match the playing song by path.
+  const current = $derived(track.id < 0 ? !!player.track && player.track.path === track.path : player.status.track_id === track.id);
 </script>
 
 <div
@@ -24,7 +26,7 @@
   role="button"
   tabindex="-1"
   ondblclick={onplay}
-  oncontextmenu={(e) => trackMenu(e, track)}
+  oncontextmenu={(e) => (onmenu ? onmenu(e) : trackMenu(e, track))}
   onkeydown={(e) => e.key === "Enter" && onplay()}
 >
   <div class="lead">

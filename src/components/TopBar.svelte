@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { remote as connect } from "../lib/remote.svelte";
-  import { conf, player, setSource, setTheme, ui } from "../lib/state.svelte";
+  import { conf, player, setTheme, setView, ui } from "../lib/state.svelte";
   import Icon from "./Icon.svelte";
   import Logo from "./Logo.svelte";
   import Search from "./Search.svelte";
@@ -9,19 +9,44 @@
   const mac = navigator.userAgent.includes("Mac");
   const view = $derived(ui.base);
   const remote = $derived(!!conf.s?.navidrome.active);
+  const source = $derived(ui.spotify ? "spotify" : remote ? "navidrome" : "local");
+  const SOURCES = [
+    { id: "local", label: "Local", icon: "folder", desc: "Music files on this computer" },
+    { id: "navidrome", label: "Navidrome", icon: "library", desc: "Your Navidrome server" },
+    { id: "spotify", label: "Spotify", icon: "music", desc: "Songs join your current queue" },
+  ] as const;
+  const current = $derived(SOURCES.find((s) => s.id === source) ?? SOURCES[0]);
+
+  let menuOpen = $state(false);
+  let srcBox = $state<HTMLElement>();
+  function pick(id: (typeof SOURCES)[number]["id"]) {
+    menuOpen = false;
+    if (id !== source) setView(id);
+  }
+  function outside(e: MouseEvent) {
+    if (menuOpen && srcBox && !srcBox.contains(e.target as Node)) menuOpen = false;
+  }
+  function onKey(e: KeyboardEvent) {
+    if (menuOpen && e.key === "Escape") {
+      e.stopPropagation();
+      menuOpen = false;
+    }
+  }
 
   // The whole bar acts as a title bar (macOS has none with the overlay style):
   // press anywhere but a control to move the window, double-click to zoom.
   function drag(e: MouseEvent) {
-    if (e.button !== 0 || (e.target as Element).closest("button, input, label, a, nav, .search")) return;
+    if (e.button !== 0 || (e.target as Element).closest("button, input, label, a, nav, .search, .srcbox, .palette, .scrim")) return;
     e.preventDefault();
     const win = getCurrentWindow();
     if (e.detail === 2) win.toggleMaximize();
     else win.startDragging();
   }
 
-  // The bar now catches the pointer, so pass scrolling through to the page beneath it.
+  // The bar now catches the pointer, so pass scrolling through to the page beneath it, except
+  // over its own pop-ups (search results, source menu), which scroll themselves.
   function wheel(e: WheelEvent) {
+    if ((e.target as Element).closest(".search, .srcbox, .palette, .scrim")) return;
     document.querySelector("main")?.scrollBy({ top: e.deltaY, left: e.deltaX });
   }
 
@@ -29,7 +54,14 @@
     ui.collection = null;
     ui.base = v;
   }
+
+  function spGo(t: "liked" | "playlists") {
+    ui.spPlaylist = null;
+    ui.spTab = t;
+  }
 </script>
+
+<svelte:window onmousedown={outside} onkeydown={onKey} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions (mouse-only window dragging) -->
 <header class="top" class:mac onmousedown={drag} onwheel={wheel}>
@@ -47,11 +79,19 @@
     </button>
   </div>
 
-  <nav class="seg glass">
-    <span class="thumb" class:right={view === "directory"}></span>
-    <button class:on={view === "home"} onclick={() => go("home")}>Home</button>
-    <button class:on={view === "directory"} onclick={() => go("directory")}>Directory</button>
-  </nav>
+  {#if ui.spotify}
+    <nav class="seg glass">
+      <span class="thumb" class:right={ui.spTab === "playlists"}></span>
+      <button class:on={ui.spTab === "liked"} onclick={() => spGo("liked")}>Liked Songs</button>
+      <button class:on={ui.spTab === "playlists"} onclick={() => spGo("playlists")}>Playlists</button>
+    </nav>
+  {:else}
+    <nav class="seg glass">
+      <span class="thumb" class:right={view === "directory"}></span>
+      <button class:on={view === "home"} onclick={() => go("home")}>Home</button>
+      <button class:on={view === "directory"} onclick={() => go("directory")}>Directory</button>
+    </nav>
+  {/if}
 
   <div class="right">
     <Search />
@@ -61,17 +101,32 @@
   </button>
   {:else}
   <button class="source glass dev-btn" title="Play on another device" aria-label="Play on…" onclick={() => (connect.picker = true)}><Icon name="devices" size={16} /></button>
-  <label class="source glass" class:busy={ui.switching} title={remote ? "Browsing your Navidrome server" : "Browsing local files"}>
-    <span class="src-label">{ui.switching ? "Connecting…" : "Navidrome"}</span>
-    <span class="switch">
-      <input type="checkbox" checked={remote} disabled={ui.switching} onchange={(e) => {
-        const want = e.currentTarget.checked;
-        e.currentTarget.checked = remote; // reflect the real state until the switch succeeds
-        setSource(want);
-      }} />
-      <span></span>
-    </span>
-  </label>
+  <div class="srcbox" bind:this={srcBox}>
+    <button
+      class="source glass picker"
+      class:busy={ui.switching}
+      disabled={ui.switching}
+      aria-haspopup="listbox"
+      aria-expanded={menuOpen}
+      title="Choose what to browse"
+      onclick={() => (menuOpen = !menuOpen)}
+    >
+      <Icon name={current.icon} size={16} />
+      <span class="src-label">{ui.switching ? "Connecting…" : current.label}</span>
+      <span class="chev" class:up={menuOpen}><Icon name="chev-down" size={14} /></span>
+    </button>
+    {#if menuOpen}
+      <div class="srcmenu" role="listbox" aria-label="Source">
+        {#each SOURCES as s (s.id)}
+          <button role="option" aria-selected={source === s.id} class:on={source === s.id} onclick={() => pick(s.id)}>
+            <span class="mi"><Icon name={s.icon} size={17} /></span>
+            <span class="mt"><span class="ml">{s.label}</span><span class="md">{s.desc}</span></span>
+            {#if source === s.id}<span class="mc"><Icon name="check" size={15} /></span>{/if}
+          </button>
+        {/each}
+      </div>
+    {/if}
+  </div>
   {/if}
   </div>
 </header>
@@ -82,8 +137,12 @@
     inset: 0 0 auto 0;
     height: 72px;
     z-index: 45;
-    display: flex;
+    /* Equal side columns keep the middle switch centred; each side can still grow to fit its
+       content, which pushes the switch over instead of letting things overlap. */
+    display: grid;
+    grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr);
     align-items: center;
+    gap: 12px;
     padding: 0 18px;
     user-select: none;
     -webkit-user-select: none;
@@ -92,6 +151,7 @@
     padding-left: 84px;
   }
   .brand {
+    justify-self: start;
     display: flex;
     align-items: center;
     gap: 4px;
@@ -129,9 +189,7 @@
     }
   }
   .seg {
-    position: absolute;
-    left: 50%;
-    transform: translateX(-50%);
+    position: relative;
     display: grid;
     grid-template-columns: 1fr 1fr;
     height: 42px;
@@ -166,7 +224,7 @@
     transform: translateX(100%);
   }
   .right {
-    margin-left: auto;
+    justify-self: end;
     display: flex;
     align-items: center;
     gap: 10px;
@@ -190,55 +248,108 @@
     color: var(--accent);
     gap: 8px;
   }
-  .source.busy {
-    cursor: progress;
+  .srcbox {
+    position: relative;
   }
-  .busy .src-label {
+  .picker {
+    gap: 8px;
+    padding: 0 12px 0 14px;
+    color: var(--text);
+  }
+  .picker:disabled {
+    cursor: progress;
     animation: pulse 1.2s ease-in-out infinite;
+  }
+  .chev {
+    display: grid;
+    color: var(--text-3);
+    transition: transform 0.3s var(--spring);
+  }
+  .chev.up {
+    transform: rotate(180deg);
   }
   @keyframes pulse {
     50% {
       opacity: 0.45;
     }
   }
-  .switch {
-    position: relative;
-    width: 44px;
-    height: 26px;
-  }
-  .switch input {
+  .srcmenu {
     position: absolute;
-    inset: 0;
-    opacity: 0;
-    margin: 0;
-    cursor: inherit;
+    top: calc(100% + 8px);
+    right: 0;
+    width: 260px;
+    padding: 6px;
+    border-radius: 18px;
+    background: var(--glass-strong);
+    backdrop-filter: blur(24px) saturate(160%);
+    -webkit-backdrop-filter: blur(24px) saturate(160%);
+    border: 1px solid var(--glass-border);
+    box-shadow: inset 0 1px 0 var(--glass-hi), var(--shadow);
+    animation: drop 0.22s var(--ease);
   }
-  .switch span {
-    position: absolute;
-    inset: 0;
-    border-radius: 999px;
+  @keyframes drop {
+    from {
+      opacity: 0;
+      transform: translateY(-6px);
+    }
+  }
+  .srcmenu button {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    padding: 9px 10px;
+    border-radius: 12px;
+    text-align: left;
+    color: var(--text-2);
+  }
+  .srcmenu button:hover {
     background: var(--hover);
-    box-shadow: inset 0 0 0 1px var(--rule);
-    transition: background-color 0.3s var(--ease);
-    pointer-events: none;
   }
-  .switch span::after {
-    content: "";
-    position: absolute;
-    top: 3px;
-    left: 3px;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: var(--text);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
-    transition: transform 0.4s var(--spring);
+  .srcmenu button.on {
+    color: var(--text);
+    background: var(--active);
   }
-  .switch input:checked + span {
-    background: var(--accent);
+  .mi {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    flex: none;
+    border-radius: 10px;
+    background: var(--hover);
   }
-  .switch input:checked + span::after {
-    transform: translateX(18px);
-    background: #fff;
+  .mt {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+  }
+  .ml {
+    font-weight: 600;
+    font-size: 13.5px;
+  }
+  .md {
+    font-size: 12px;
+    color: var(--text-3);
+  }
+  .mc {
+    display: grid;
+    color: var(--accent);
+  }
+  /* Narrow windows: drop the wordmark and the source name (icons stay). */
+  @media (max-width: 980px) {
+    .word,
+    .logo-word + .sep {
+      display: none;
+    }
+    .seg button {
+      padding: 0 16px;
+    }
+  }
+  @media (max-width: 860px) {
+    .picker .src-label {
+      display: none;
+    }
   }
 </style>

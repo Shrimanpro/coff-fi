@@ -17,6 +17,7 @@
   import CollectionView from "./views/CollectionView.svelte";
   import Directory from "./views/Directory.svelte";
   import Home from "./views/Home.svelte";
+  import Spotify from "./views/Spotify.svelte";
 
   let scroller = $state<HTMLElement | null>(null);
   let ready = $state(false);
@@ -82,6 +83,7 @@
     else if (ui.fullscreen && e.key === "ArrowRight") api.cmd("seek", position() + 5);
     else if (ui.fullscreen && e.key === "ArrowLeft") api.cmd("seek", Math.max(0, position() - 5));
     else if (mod && e.key === ",") ui.settingsOpen = true;
+    else if (e.key === "Escape" && !ui.fullscreen && !ui.settingsOpen && !ui.info && !ui.menu && ui.spotify && ui.spPlaylist) ui.spPlaylist = null;
     else if (e.key === "Escape" && !ui.fullscreen && !ui.settingsOpen && !ui.info && !ui.menu && ui.collection) ui.collection = null;
   }
 
@@ -90,6 +92,9 @@
     ui.base;
     ui.dirPath;
     ui.collection;
+    ui.spotify;
+    ui.spTab;
+    ui.spPlaylist;
     if (scroller) scroller.scrollTop = 0;
   });
 </script>
@@ -102,6 +107,8 @@
   <div class="page">
     {#if !ready}
       <!-- first paint -->
+    {:else if ui.spotify}
+      <Spotify {scroller} />
     {:else if ui.collection}
       {#key `${ui.collection.kind}:${ui.collection.id}`}
         <CollectionView kind={ui.collection.kind} id={ui.collection.id} {scroller} />

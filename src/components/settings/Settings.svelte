@@ -4,11 +4,11 @@
   import { fade, fly, scale } from "svelte/transition";
   import { api } from "../../lib/ipc";
   import { remote } from "../../lib/remote.svelte";
-  import { conf, saveSettings, setSource, toast, ui } from "../../lib/state.svelte";
+  import { conf, saveSettings, setSource, sp, toast, ui } from "../../lib/state.svelte";
   import Icon from "../Icon.svelte";
   import VSlider from "./VSlider.svelte";
 
-  type Tab = "eq" | "library" | "playback" | "integrations" | "navidrome" | "devices";
+  type Tab = "eq" | "library" | "playback" | "integrations" | "navidrome" | "spotify" | "devices";
   /** iOS: full-screen sheet, native Files picker, AirPlay instead of output devices, no Discord. */
   const ios = ui.platform === "ios";
   const sheet = (node: Element) => (ios ? fly(node, { y: 700, duration: 360, opacity: 1 }) : scale(node, { start: 0.96, duration: 260 }));
@@ -41,6 +41,36 @@
   $effect(() => {
     if (tab === "playback" && !ios) api.listDevices().then((d) => (devices = d));
   });
+
+  // The Spotify ad blocker is off and hidden. Typing the Konami code on the Spotify tab reveals
+  // its switch (remembered on this computer). It also shows if it's already on.
+  const KONAMI = ["ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown", "ArrowLeft", "ArrowRight", "ArrowLeft", "ArrowRight", "b", "a"];
+  const UNLOCK_KEY = "spAdblockUnlocked";
+  let konami = 0;
+  let adblockUnlocked = $state(
+    (() => {
+      try {
+        return localStorage.getItem(UNLOCK_KEY) === "1";
+      } catch {
+        return false;
+      }
+    })(),
+  );
+  const showAdblock = $derived(adblockUnlocked || !!s.spotify_adblock);
+
+  function konamiKey(e: KeyboardEvent) {
+    if (tab !== "spotify" || adblockUnlocked) return;
+    if ((e.target as Element | null)?.closest?.("input, textarea, select")) return;
+    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    konami = k === KONAMI[konami] ? konami + 1 : k === KONAMI[0] ? 1 : 0;
+    if (konami < KONAMI.length) return;
+    konami = 0;
+    adblockUnlocked = true;
+    try {
+      localStorage.setItem(UNLOCK_KEY, "1");
+    } catch {}
+    toast("Unlocked: Spotify ad blocker");
+  }
 
   // The selected preset keeps its name while you tweak; `modified` tells you the
   // curve no longer matches it. Built-ins only define bands, customs add preamp.
@@ -162,7 +192,12 @@
   }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === "Escape" && !ui.menu && close()} />
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === "Escape" && !ui.menu) close();
+    else konamiKey(e);
+  }}
+/>
 
 <div class="scrim" transition:fade={{ duration: 200 }} role="presentation" onclick={close}></div>
 <div class="dialog glass" class:ios transition:sheet role="dialog" aria-label="Settings">
@@ -174,7 +209,7 @@
   {/if}
   <nav>
     <h2>Settings</h2>
-    {#each [["eq", "Equalizer"], ["library", "Library"], ["playback", "Playback"], ["integrations", "Integrations"], ["navidrome", "Navidrome"], ["devices", "Devices"]] as [id, label] (id)}
+    {#each [["eq", "Equalizer"], ["library", "Library"], ["playback", "Playback"], ["integrations", "Integrations"], ["navidrome", "Navidrome"], ...(ios ? [] : [["spotify", "Spotify"]]), ["devices", "Devices"]] as [id, label] (id)}
       <button class:on={tab === id} onclick={() => (tab = id as Tab)}>{label}</button>
     {/each}
     {#if version}<span class="version">Coff-fi {version}</span>{/if}
@@ -361,6 +396,32 @@
             <p class="help">No one.</p>
           {/if}
         {/if}
+      {:else if tab === "spotify"}
+        <h3>Spotify web player</h3>
+        <p class="line">
+          {#if sp.ready}<span class="ok">Signed in — Spotify is ready</span>
+          {:else}<span class="bad">Not connected — open the Spotify window and sign in</span>{/if}
+        </p>
+        <div class="line">
+          <button class="pill-btn" onclick={() => api.spotifyShow().catch((e) => toast(String(e)))}>Show Spotify window</button>
+        </div>
+        {#if showAdblock}
+          <div in:fade={{ duration: 300 }}>
+            <h3>Ads</h3>
+            <label class="switch"><input type="checkbox" bind:checked={s.spotify_adblock} onchange={() => saveSettings(0)} /><span></span> Block Spotify ads</label>
+            <p class="help">
+              Skips the ads Spotify inserts on free accounts and hides upgrade prompts. If an ad still gets through it's muted and shows
+              as “Ad” in the player. Using this breaks Spotify's terms and could get the account banned. Turning it off reloads the
+              Spotify player.
+            </p>
+          </div>
+        {/if}
+        <h3>About</h3>
+        <p class="help">
+          Coff-fi plays Spotify through Spotify's own web player, running in a hidden window with its own audio. Spotify songs join your
+          normal queue next to local and Navidrome songs; play, pause, seek, skip and volume all work from here. The equalizer, ReplayGain and crossfade only apply to local and Navidrome songs.
+          Closing the Spotify window just hides it.
+        </p>
       {:else if tab === "navidrome"}
         <h3>Server</h3>
         <input class="text" placeholder="Server address, e.g. https://music.example.com" bind:value={s.navidrome.url} onchange={() => saveSettings(0)} />

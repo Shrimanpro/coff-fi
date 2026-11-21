@@ -9,7 +9,7 @@
   import Lyrics from "../components/Lyrics.svelte";
   import { time } from "../lib/format";
   import { api, blurSrc } from "../lib/ipc";
-  import { init, player, position } from "../lib/state.svelte";
+  import { init, player, position, sp } from "../lib/state.svelte";
   import { setTv } from "../lib/tv.svelte";
 
   const t = $derived(player.track);
@@ -43,7 +43,7 @@
 
   const dur = $derived(player.status.duration || t?.duration || 0);
   const pct = $derived(dur > 0 ? Math.min(100, (now / dur) * 100) : 0);
-  const source = $derived(t?.path.startsWith("navidrome://") ? "Navidrome" : "");
+  const source = $derived(t?.path.startsWith("spotify:") ? (sp.ad ? "Spotify · Ad" : "Spotify") : t?.path.startsWith("navidrome://") ? "Navidrome" : "");
 
   // A screen attached to the Mac can still get key presses: Esc turns the TV view off.
   function onKey(e: KeyboardEvent) {

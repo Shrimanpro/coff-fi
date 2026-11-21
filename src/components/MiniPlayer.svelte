@@ -1,9 +1,9 @@
 <script lang="ts">
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { quality } from "../lib/format";
-  import { api, blurSrc, isRemote } from "../lib/ipc";
+  import { api, blurSrc, isRemote, isSpotify } from "../lib/ipc";
   import { remote } from "../lib/remote.svelte";
-  import { anchors, enqueueTracks, openMenu, player, setVolume, toast, ui, volume } from "../lib/state.svelte";
+  import { anchors, enqueueTracks, openMenu, player, setVolume, sp, toast, ui, volume } from "../lib/state.svelte";
   import Cover from "./Cover.svelte";
   import RemoteBadge from "./RemoteBadge.svelte";
   import Icon from "./Icon.svelte";
@@ -27,11 +27,15 @@
     if (!t) return;
     const tr = t;
     openMenu(e, [
-      { label: "Go to album", action: () => ((ui.fullscreen = false), (ui.collection = { kind: "album", id: `${tr.album_artist}\u001f${tr.album}` })) },
-      { label: "Go to artist", action: () => (ui.collection = { kind: "artist", id: tr.artist }) },
-      { label: "Open folder", action: () => ((ui.collection = null), (ui.base = "directory"), (ui.dirPath = tr.dir)) },
+      ...(isSpotify(tr)
+        ? []
+        : [
+            { label: "Go to album", action: () => ((ui.fullscreen = false), (ui.collection = { kind: "album", id: `${tr.album_artist}\u001f${tr.album}` })) },
+            { label: "Go to artist", action: () => (ui.collection = { kind: "artist", id: tr.artist }) },
+            { label: "Open folder", action: () => ((ui.collection = null), (ui.base = "directory"), (ui.dirPath = tr.dir)) },
+          ]),
       { label: "Play again next", action: () => enqueueTracks([tr], true) },
-      ...(isRemote(tr) || remote.target
+      ...(isRemote(tr) || isSpotify(tr) || remote.target
         ? []
         : [
             { label: "View / edit info", action: () => (ui.info = tr) },
@@ -103,7 +107,7 @@
     </div>
   </div>
   <div class="scrub-row">
-    <Scrubber middle={`${remote.target ? remote.target.name : isRemote(t) ? "Navidrome" : "Local"} · ${quality(t)}`} />
+    <Scrubber middle={remote.target ? `${remote.target.name} · ${quality(t)}` : isSpotify(t) ? (sp.ad ? "Spotify · Ad" : "Spotify") : `${isRemote(t) ? "Navidrome" : "Local"} · ${quality(t)}`} />
   </div>
 </div>
 

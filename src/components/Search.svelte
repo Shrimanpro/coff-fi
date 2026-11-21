@@ -1,8 +1,8 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { api } from "../lib/ipc";
-  import { clicks, goToTrack, openTile, playTile, playTracks, tileMenu, trackMenu, ui } from "../lib/state.svelte";
-  import type { SearchResults, Tile, Track } from "../lib/types";
+  import { clicks, goToTrack, openTile, playTile, playTracks, sp, spotifyMenu, spotifyPlay, tileMenu, trackMenu, ui } from "../lib/state.svelte";
+  import type { SearchResults, SpTrack, Tile, Track } from "../lib/types";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
 
@@ -11,7 +11,8 @@
 
   type Hit =
     | { type: "Song"; key: string; name: string; sub: string; covers: (string | null)[]; track: Track; index: number }
-    | { type: "Album" | "Artist" | "Playlist"; key: string; name: string; sub: string; covers: string[]; tile: Tile };
+    | { type: "Album" | "Artist" | "Playlist"; key: string; name: string; sub: string; covers: string[]; tile: Tile }
+    | { type: "Spotify"; key: string; name: string; sub: string; covers: (string | null)[]; sp: SpTrack; index: number };
 
   let input = $state<HTMLInputElement>();
   let field = $state<HTMLElement>();
@@ -24,6 +25,38 @@
   let sel = $state(0);
   let seq = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+
+  // Spotify results come from the web player (slower: its own debounce and sequence).
+  let spRes = $state<SpTrack[]>([]);
+  let spSeq = 0;
+  /** A Spotify search for the current query has finished (or can't run). */
+  let spDone = $state(true);
+  let spTimer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => {
+    const q = query.trim();
+    const ready = sp.ready;
+    clearTimeout(spTimer);
+    const mine = ++spSeq;
+    if (!q || !ready) {
+      spRes = [];
+      spDone = true;
+      return;
+    }
+    spDone = false;
+    spTimer = setTimeout(() => {
+      api
+        .spotifySearch(q, 12)
+        .then((r) => {
+          if (mine === spSeq) spRes = r;
+        })
+        .catch(() => {
+          if (mine === spSeq) spRes = [];
+        })
+        .finally(() => {
+          if (mine === spSeq) spDone = true;
+        });
+    }, 300);
+  });
 
   $effect(() => {
     const q = query.trim();
@@ -44,8 +77,17 @@
     }, 110);
   });
 
-  // Grouped by type: playlists, albums, songs, artists. Within a type the backend ranks matches.
+  // Your own library (local files or Navidrome) first, grouped by type: playlists, albums, songs,
+  // artists, each ranked by the backend. Spotify's songs always come after. They also arrive
+  // later, so appending them never shifts the row under the cursor.
   const hits = $derived.by((): Hit[] => {
+    const spotify = spRes.map(
+      (t, i): Hit => ({ type: "Spotify", key: `Spotify:${t.uri}:${i}`, name: t.title, sub: [t.artists.join(", "), t.album].filter(Boolean).join(" · "), covers: [t.art], sp: t, index: i }),
+    );
+    return [...localHits(), ...spotify];
+  });
+
+  function localHits(): Hit[] {
     if (!res) return [];
     const tile = (type: "Album" | "Artist" | "Playlist", t: Tile): Hit => ({
       type,
@@ -63,7 +105,7 @@
       ),
       ...res.artists.slice(0, 5).map((t) => tile("Artist", t)),
     ];
-  });
+  }
 
   const dropdown = $derived(focused && !ui.palette && query.trim().length > 0);
 
@@ -118,6 +160,7 @@
   /** Enter / double click: play it. */
   function play(h: Hit) {
     if (h.type === "Song") playTracks(res?.songs ?? [h.track], h.index, `Search: ${query.trim()}`);
+    else if (h.type === "Spotify") spotifyPlay(spRes, h.index, `Spotify: ${query.trim()}`);
     else playTile(h.tile);
     done();
   }
@@ -125,12 +168,15 @@
   /** Shift+Enter / single click: open the playlist, album or artist, or go to the song. */
   function openHit(h: Hit) {
     if (h.type === "Song") goToTrack(h.track);
+    // Spotify songs have no page here: opening one plays it.
+    else if (h.type === "Spotify") return play(h);
     else openTile(h.tile);
     done();
   }
 
   function menu(e: MouseEvent, h: Hit) {
     if (h.type === "Song") trackMenu(e, h.track);
+    else if (h.type === "Spotify") spotifyMenu(e, h.sp);
     else tileMenu(e, h.tile);
   }
 
@@ -164,7 +210,7 @@
 <svelte:window onkeydown={onGlobalKey} />
 
 {#snippet results()}
-  {#if res && hits.length === 0}
+  {#if res && hits.length === 0 && spDone}
     <p class="none">Nothing matches “{query.trim()}”.</p>
   {/if}
   {#each hits as h, i (h.key)}
@@ -310,6 +356,7 @@
     width: min(440px, calc(100vw - 32px));
     max-height: min(70vh, 620px);
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 6px;
     border-radius: 18px;
     background: var(--glass-strong);
@@ -373,6 +420,10 @@
     color: var(--text-2);
     background: var(--hover);
   }
+  .t-spotify {
+    color: #1db954;
+    background: color-mix(in srgb, #1db954 16%, transparent);
+  }
   .t-song {
     color: var(--accent);
     background: color-mix(in srgb, var(--accent) 16%, transparent);
@@ -421,6 +472,7 @@
     margin-top: 10px;
     max-height: min(60vh, 560px);
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 6px;
     border-radius: 20px;
     background: var(--glass-strong);

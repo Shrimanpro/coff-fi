@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
-import { api } from "./ipc";
+import { api, isSpotify } from "./ipc";
 import { remote, remoteApi } from "./remote.svelte";
-import type { Device, PlayMode, QueueView, Settings, SleepState, Status, Tile, TileKind, Track } from "./types";
+import type { Device, PlayMode, QueueView, Settings, SleepState, SpStatus, SpTrack, Status, Tile, TileKind, Track } from "./types";
 
 export interface MenuItem {
   label: string;
@@ -25,6 +25,12 @@ export const ui = $state({
   focusTrack: null as number | null,
   /** Switching between local files and Navidrome (connection check in flight). */
   switching: false,
+  /** Browsing Spotify (the third source). Only the views change: the queue and library stay on
+   *  local files / Navidrome, and Spotify songs join that queue. */
+  spotify: readSpotifyView(),
+  spTab: "liked" as "liked" | "playlists",
+  /** The open Spotify playlist. */
+  spPlaylist: null as { uri: string; name: string; image: string | null } | null,
   leftPinned: false,
   theme: (document.documentElement.dataset.theme as "dark" | "light") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"),
   scanning: false,
@@ -47,6 +53,17 @@ export const player = $state({
 export const queue = $state<QueueView>({ name: "", pos: 0, shuffle: false, repeat: "off", tracks: [] });
 
 export const conf = $state({ s: null as Settings | null });
+
+/** The Spotify web player bridge. */
+export const sp = $state<SpStatus>({ ready: false, logged_in: false, ad: false });
+
+function readSpotifyView(): boolean {
+  try {
+    return localStorage.getItem("view") === "spotify";
+  } catch {
+    return false;
+  }
+}
 
 // ---------- back navigation ----------
 
@@ -229,6 +246,7 @@ export async function init() {
   }
   remote.devices = await remoteApi.devices().catch(() => []);
   await syncPlayer();
+  api.spotifyStatus().then((s) => Object.assign(sp, s)).catch(() => {});
 
   await Promise.all([
     on<Status>("player://state", (p) => {
@@ -272,6 +290,7 @@ export async function init() {
       else if (e.payload.left) toast(`${e.payload.left} stopped controlling this device`);
     }),
     listen<string>("app://error", (e) => toast(e.payload)),
+    listen<SpStatus>("spotify://status", (e) => Object.assign(sp, e.payload)),
     listen<boolean>("source://changed", async () => {
       if (remote.target) return;
       ui.collection = null;
@@ -300,6 +319,68 @@ export async function setSource(remote: boolean) {
     toast(`Couldn't connect to Navidrome: ${e}`);
   }
   ui.switching = false;
+}
+
+/** The TopBar source picker: local files, Navidrome, or Spotify (browse-only switch). */
+export async function setView(v: "local" | "navidrome" | "spotify") {
+  const spotify = v === "spotify";
+  if (ui.spotify !== spotify) {
+    ui.spotify = spotify;
+    ui.collection = null;
+    clearHistory();
+    try {
+      localStorage.setItem("view", spotify ? "spotify" : "library");
+    } catch {}
+  }
+  if (spotify) return;
+  const remote = v === "navidrome";
+  if (!!conf.s?.navidrome.active !== remote) await setSource(remote);
+}
+
+// ---------- Spotify actions ----------
+
+export function spotifyPlay(tracks: SpTrack[], start: number, name: string) {
+  if (!tracks.length) return;
+  api.spotifyPlay(tracks, start, name, "play").catch((e) => toast(String(e)));
+}
+
+export function spotifyEnqueue(tracks: SpTrack[], next: boolean) {
+  if (!tracks.length) return;
+  api
+    .spotifyPlay(tracks, 0, "Queue", next ? "next" : "queue")
+    .then(() => {
+      const what = tracks.length === 1 ? `“${tracks[0].title}”` : `${tracks.length} songs`;
+      toast(next ? `${what} will play next` : `Added ${what} to the queue`);
+    })
+    .catch((e) => toast(String(e)));
+}
+
+/** A Spotify item shaped like a library row, for SongRow (negative id: not in the library). */
+export function spAsTrack(t: SpTrack, i: number): Track {
+  return {
+    id: -(i + 1),
+    path: t.uri,
+    dir: "Spotify",
+    title: t.title,
+    artist: t.artists.join(", "),
+    album: t.album,
+    album_artist: t.artists[0] ?? "",
+    track_no: null,
+    year: null,
+    duration: t.duration_ms / 1000,
+    codec: "spotify",
+    sample_rate: null,
+    bit_depth: null,
+    bitrate: null,
+    cover: t.art,
+  };
+}
+
+export function spotifyMenu(e: MouseEvent, t: SpTrack) {
+  openMenu(e, [
+    { label: "Play next", action: () => spotifyEnqueue([t], true) },
+    { label: "Add to queue", action: () => spotifyEnqueue([t], false) },
+  ]);
 }
 
 // ---------- actions ----------
@@ -361,6 +442,13 @@ export function tileMenu(e: MouseEvent, t: Tile) {
 }
 
 export function trackMenu(e: MouseEvent, t: Track) {
+  if (isSpotify(t)) {
+    openMenu(e, [
+      { label: "Play next", action: () => enqueueTracks([t], true) },
+      { label: "Add to queue", action: () => enqueueTracks([t], false) },
+    ]);
+    return;
+  }
   openMenu(e, [
     { label: "Play next", action: () => enqueueTracks([t], true) },
     { label: "Add to queue", action: () => enqueueTracks([t], false) },

@@ -157,6 +157,7 @@ export interface Settings {
   nightstand_awake: boolean;
   /** Being controlled from other devices on the network. */
   remote: { allow: boolean; name: string; id: string };
+  spotify_adblock: boolean;
   tv_display: boolean;
 }
 
@@ -195,4 +196,37 @@ export interface PlayMode {
   volume: number;
   shuffle: boolean;
   repeat: Repeat;
+}
+
+// ---------- Spotify (web player bridge) ----------
+
+/** A Spotify track as read from the web player (not yet in the library). */
+export interface SpTrack {
+  uri: string;
+  title: string;
+  artists: string[];
+  album: string;
+  album_uri: string | null;
+  duration_ms: number;
+  art: string | null;
+  playable: boolean;
+}
+
+export interface SpPage {
+  items: SpTrack[];
+  total: number;
+}
+
+export interface SpPlaylist {
+  uri: string;
+  name: string;
+  image: string | null;
+  count: number;
+  owner: string | null;
+}
+
+export interface SpStatus {
+  ready: boolean;
+  logged_in: boolean;
+  ad: boolean;
 }

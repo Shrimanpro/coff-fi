@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { remote, remoteApi } from "./remote.svelte";
-import type { Collection, FileInfo, FolderView, Home, Lyrics, Navidrome, PlayMode, QueueView, Repeat, SavedQueue, SearchResults, Settings, SleepState, Status, Tags, Tile, Track } from "./types";
+import type { Collection, FileInfo, FolderView, Home, Lyrics, Navidrome, PlayMode, QueueView, Repeat, SavedQueue, SearchResults, Settings, SleepState, SpPage, SpPlaylist, SpStatus, SpTrack, Status, Tags, Tile, Track } from "./types";
 
 /** Commands that run on the controlled device while controlling one (see remote/dispatch.rs). */
 const FORWARDED = new Set([
@@ -73,15 +73,31 @@ export const api = {
   nativeRequest: (what: string) => invoke<void>("native_request", { what }),
   getSleep: () => invoke<SleepState>("get_sleep"),
   sleepTimer: (mode: SleepState["mode"], minutes?: number) => invoke<SleepState>("sleep_timer", { mode, minutes }),
+
+  // Spotify: always this device's own web player (never forwarded to a controlled device).
+  spotifyStatus: () => tauriInvoke<SpStatus>("spotify_status"),
+  spotifyShow: () => tauriInvoke<void>("spotify_show"),
+  spotifySearch: (query: string, limit = 20) => tauriInvoke<SpTrack[]>("spotify_search", { query, limit }),
+  spotifyLiked: (offset: number, limit: number) => tauriInvoke<SpPage>("spotify_liked", { offset, limit }),
+  spotifyPlaylists: () => tauriInvoke<SpPlaylist[]>("spotify_playlists"),
+  spotifyPlaylist: (uri: string, offset: number, limit: number) => tauriInvoke<SpPage>("spotify_playlist", { uri, offset, limit }),
+  /** mode: "play" replaces the queue; "next" / "queue" add to it. */
+  spotifyPlay: (tracks: SpTrack[], start: number, name: string, mode: "play" | "next" | "queue") =>
+    tauriInvoke<void>("spotify_play", { tracks, start, name, mode }),
 };
 
 /** Tracks streamed from Navidrome carry a virtual `navidrome://` path. */
 export const isRemote = (t: { path: string } | null | undefined) => !!t?.path.startsWith("navidrome://");
 
+/** Tracks played by the Spotify web player carry their `spotify:track:…` URI as path. */
+export const isSpotify = (t: { path: string } | null | undefined) => !!t?.path.startsWith("spotify:");
+
 /** Square cover image for a set of cover hashes (single cover or 2×2 collage). */
 export function coverSrc(covers: (string | null | undefined)[] | string | null | undefined, size = 256): string | null {
   const list = (Array.isArray(covers) ? covers : [covers]).filter((c): c is string => !!c);
   if (list.length === 0) return null;
+  // Spotify art that isn't in the library yet is shown straight from Spotify's image CDN.
+  if (list[0].startsWith("https://")) return list[0];
   if (list.length === 1) return convertFileSrc(`${coverRoot()}cover/${list[0]}/${size}`, "coffi");
   return convertFileSrc(`${coverRoot()}collage/${list.slice(0, 4).join(",")}/${size}`, "coffi");
 }
