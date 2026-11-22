@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-spotify-reset"
+description = "Enables the spotify_reset command without any pre-configured scope."
+commands.allow = ["spotify_reset"]
+
+[[permission]]
+identifier = "deny-spotify-reset"
+description = "Denies the spotify_reset command without any pre-configured scope."
+commands.deny = ["spotify_reset"]

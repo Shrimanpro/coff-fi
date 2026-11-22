@@ -77,6 +77,7 @@ export const api = {
   // Spotify: always this device's own web player (never forwarded to a controlled device).
   spotifyStatus: () => tauriInvoke<SpStatus>("spotify_status"),
   spotifyShow: () => tauriInvoke<void>("spotify_show"),
+  spotifyReset: () => tauriInvoke<void>("spotify_reset"),
   spotifySearch: (query: string, limit = 20) => tauriInvoke<SpTrack[]>("spotify_search", { query, limit }),
   spotifyLiked: (offset: number, limit: number) => tauriInvoke<SpPage>("spotify_liked", { offset, limit }),
   spotifyPlaylists: () => tauriInvoke<SpPlaylist[]>("spotify_playlists"),

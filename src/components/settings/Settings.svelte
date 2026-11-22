@@ -404,6 +404,12 @@
         </p>
         <div class="line">
           <button class="pill-btn" onclick={() => api.spotifyShow().catch((e) => toast(String(e)))}>Show Spotify window</button>
+          <button
+            class="pill-btn ghost"
+            onclick={() => {
+              if (confirm("Sign out of Spotify in Coff-fi? This clears the Spotify window's cookies and storage.")) api.spotifyReset().catch((e) => toast(String(e)));
+            }}>Sign out / reset</button
+          >
         </div>
         {#if showAdblock}
           <div in:fade={{ duration: 300 }}>

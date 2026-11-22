@@ -383,6 +383,19 @@ pub fn spotify_show(app: AppHandle) -> Res<()> {
     open_window(&app, true).map_err(err)
 }
 
+/// Signs out by clearing the web player's cookies/storage, then reloads it.
+#[tauri::command]
+pub fn spotify_reset(app: AppHandle) -> Res<()> {
+    if let Some(w) = app.get_webview_window(LABEL) {
+        w.clear_all_browsing_data().map_err(err)?;
+        w.navigate(HOME.parse().map_err(err)?).map_err(err)?;
+    }
+    CTL.ready.store(false, Ordering::Release);
+    CTL.logged_in.store(false, Ordering::Release);
+    let _ = app.emit("spotify://status", status());
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn spotify_search(app: AppHandle, query: String, limit: Option<u32>) -> Res<Vec<SpTrack>> {
     let v = request(&app, "search", json!({ "query": query, "limit": limit.unwrap_or(20) })).await?;

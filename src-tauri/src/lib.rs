@@ -1321,6 +1321,7 @@ pub fn run() {
             spotify::spotify_event,
             spotify::spotify_status,
             spotify::spotify_show,
+            spotify::spotify_reset,
             spotify::spotify_search,
             spotify::spotify_liked,
             spotify::spotify_playlists,
