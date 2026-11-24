@@ -255,7 +255,6 @@
 
   const mode = $derived(m.npMode);
   const repeatIcon = $derived(queue.repeat === "one" ? "repeat-one" : "repeat");
-
 </script>
 
 {#if t && nightstand}

@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { remote } from "../lib/remote.svelte";
   // Floating glass tab bar + mini player.
   // Expanded: the mini-player pill floats above the four tabs.
   // Collapsed (something is playing and you scrolled down): the tab bar shrinks to the active
   // tab only, and the mini player slides in beside it. Scrolling up, or tapping the tab,
   // expands it again.
+  import { remote } from "../lib/remote.svelte";
   import { tick } from "svelte";
   import Cover from "../components/Cover.svelte";
   import Icon from "../components/Icon.svelte";

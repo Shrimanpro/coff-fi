@@ -2,7 +2,7 @@
   // "Show on TV" (desktop): puts the full-screen Now Playing, lyrics and all, on a second display.
   // For an Apple TV that means AirPlay with "Use As Separate Display", which macOS only lets the
   // user start, so the popover walks through it. See src-tauri/src/tv.rs.
-  import { onMount, tick } from "svelte";
+  import { onMount } from "svelte";
   import { toast } from "../lib/state.svelte";
   import { openDisplaySettings, setTv, tv, watchTv } from "../lib/tv.svelte";
   import Icon from "./Icon.svelte";
@@ -24,14 +24,13 @@
     return { destroy: () => node.remove() };
   }
 
-  async function toggleOpen() {
+  function toggleOpen() {
     open = !open;
     if (!open || !btn) return;
     const r = btn.getBoundingClientRect();
     // Centred on the button, but kept on screen (the popover is 320px wide).
     const x = Math.min(Math.max(r.left + r.width / 2, 176), window.innerWidth - 176);
     pos = { x, y: placement === "up" ? r.top - 10 : r.bottom + 10 };
-    await tick();
   }
 
   function outside(e: MouseEvent) {

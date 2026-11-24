@@ -97,7 +97,7 @@ fn safe(id: &str) -> String {
     id.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_', "_")
 }
 
-/// Enables downloads. `dir`: app data dir; `db`: the Navidrome database.
+/// Enables downloads. `data`: app data dir; `db_path`: the Navidrome database.
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub fn init(app: &AppHandle, data: &Path, db_path: &Path) {
     let dir = data.join("offline");

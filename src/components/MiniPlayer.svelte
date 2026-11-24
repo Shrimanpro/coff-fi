@@ -44,12 +44,11 @@
     ]);
   }
 
-  const setVol = setVolume;
   const vol = $derived(volume());
 
   function wheel(e: WheelEvent) {
     e.preventDefault();
-    setVol(Math.max(0, Math.min(1, vol - Math.sign(e.deltaY) * 0.05)));
+    setVolume(Math.max(0, Math.min(1, vol - Math.sign(e.deltaY) * 0.05)));
   }
 </script>
 
@@ -96,7 +95,7 @@
           step="0.01"
           tabindex={volOpen ? 0 : -1}
           value={vol}
-          oninput={(e) => setVol(+e.currentTarget.value)}
+          oninput={(e) => setVolume(+e.currentTarget.value)}
           style:--v="{vol * 100}%"
           aria-label="Volume"
         />

@@ -107,8 +107,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.execute_batch(SCHEMA)?;
     // `n` (plays per row) arrived with Navidrome sync, which imports server play counts in one row.
-    let has_n = conn.prepare("SELECT n FROM plays LIMIT 0").is_ok();
-    if !has_n {
+    if conn.prepare("SELECT n FROM plays LIMIT 0").is_err() {
         conn.execute("ALTER TABLE plays ADD COLUMN n INTEGER NOT NULL DEFAULT 1", [])?;
     }
     // Playlist artwork from the server (its own cover, e.g. the image named in the .m3u8).

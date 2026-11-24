@@ -14,7 +14,7 @@ pub fn watch(roots: &[String], on_change: impl Fn() + Send + 'static) -> notify:
         let Ok(events) = res else { return };
         let relevant = events.iter().any(|e| {
             let p = &e.path;
-            is_audio(p) || p.extension().is_none() || p.extension().is_some_and(|x| matches!(x.to_str(), Some("jpg" | "jpeg" | "png" | "webp")))
+            is_audio(p) || p.extension().is_none_or(|x| matches!(x.to_str(), Some("jpg" | "jpeg" | "png" | "webp")))
         });
         if relevant {
             on_change();

@@ -20,7 +20,3 @@ export function quality(t: Track | null): string {
   }
   return `${t.codec}${kbps}`;
 }
-
-export function isLossless(t: Track | null): boolean {
-  return !!t && LOSSLESS.has(t.codec);
-}

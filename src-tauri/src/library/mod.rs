@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::MAIN_SEPARATOR;
 
 use anyhow::Result;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 
 use db::{browse_where as tracks_where, Track};
@@ -311,7 +311,6 @@ pub fn folder_view(conn: &Connection, path: &str) -> Result<FolderView> {
 pub fn collection(conn: &Connection, kind: &str, id: &str, random: &[i64]) -> Result<Collection> {
     let (title, subtitle, tracks) = match kind {
         "playlist" if id.starts_with(SERVER_PL) => {
-            use rusqlite::OptionalExtension;
             let pid = &id[SERVER_PL.len()..];
             let name: String = conn.query_row("SELECT name FROM server_playlists WHERE id = ?1", [pid], |r| r.get(0)).optional()?.unwrap_or_default();
             (name, "Navidrome playlist".to_string(), server_playlist_tracks(conn, pid)?)
@@ -338,7 +337,6 @@ pub fn collection(conn: &Connection, kind: &str, id: &str, random: &[i64]) -> Re
         }
     };
     let server_cover = if kind == "playlist" && id.starts_with(SERVER_PL) {
-        use rusqlite::OptionalExtension;
         conn.query_row("SELECT cover FROM server_playlists WHERE id = ?1", [&id[SERVER_PL.len()..]], |r| r.get::<_, Option<String>>(0)).optional()?.flatten()
     } else {
         None
@@ -356,7 +354,6 @@ pub fn collection(conn: &Connection, kind: &str, id: &str, random: &[i64]) -> Re
 }
 
 fn db_folder_cover(conn: &Connection, dir: &str) -> Result<Option<String>> {
-    use rusqlite::OptionalExtension;
     Ok(conn.query_row("SELECT hash FROM folder_covers WHERE dir = ?1", [norm_dir(dir)], |r| r.get(0)).optional()?)
 }
 

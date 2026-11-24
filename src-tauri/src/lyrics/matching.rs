@@ -14,14 +14,18 @@ pub fn clean_title(t: &str) -> String {
     }
     let lower = out.to_lowercase();
     // Byte offsets from the lowercased copy are only valid if lowercasing kept lengths.
-    let cut = if lower.len() != out.len() { None } else { [" - ", " – ", " — "]
-        .iter()
-        .filter_map(|sep| lower.find(sep))
-        .filter(|&i| {
-            let tail = &lower[i..];
-            ["remaster", "version", "live", "mono", "stereo", "edit", "mix", "from "].iter().any(|k| tail.contains(k))
-        })
-        .min() };
+    let cut = if lower.len() != out.len() {
+        None
+    } else {
+        [" - ", " – ", " — "]
+            .iter()
+            .filter_map(|sep| lower.find(sep))
+            .filter(|&i| {
+                let tail = &lower[i..];
+                ["remaster", "version", "live", "mono", "stereo", "edit", "mix", "from "].iter().any(|k| tail.contains(k))
+            })
+            .min()
+    };
     let base = match cut {
         Some(i) => &out[..i],
         None => &out[..],

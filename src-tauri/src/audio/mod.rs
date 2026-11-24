@@ -541,7 +541,7 @@ impl Engine {
                 // If the next track was already pre-buffered, make sure it is still the right one.
                 let expected = self.queue.lock().peek_next();
                 let buffered = self.bounds.get(1).map(|b| b.id).or_else(|| self.xf.as_ref().map(|x| x.id));
-                let prefetched_next = self.cur.as_ref().map(|c| Some(c.id) != self.audible()).unwrap_or(false);
+                let prefetched_next = self.cur.as_ref().is_some_and(|c| Some(c.id) != self.audible());
                 if (buffered.is_some() || prefetched_next) && buffered != expected {
                     self.rebuild();
                 }
