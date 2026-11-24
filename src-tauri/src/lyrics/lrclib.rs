@@ -22,12 +22,17 @@ struct Rec {
     id: i64,
     #[serde(default)]
     track_name: String,
-    #[serde(default)]
+    // LRCLIB sends `null` for some records; one of those used to fail the whole search.
+    #[serde(default, deserialize_with = "null_as_zero")]
     duration: f64,
     #[serde(default)]
     instrumental: bool,
     plain_lyrics: Option<String>,
     synced_lyrics: Option<String>,
+}
+
+fn null_as_zero<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<f64, D::Error> {
+    Ok(Option::<f64>::deserialize(d)?.unwrap_or(0.0))
 }
 
 impl Rec {
@@ -143,6 +148,13 @@ pub fn fetch(client: &Client, q: &Query) -> Result<Option<Lyrics>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn null_duration_does_not_break_the_search() {
+        let recs: Vec<Rec> = serde_json::from_str(r#"[{"id":1,"duration":null,"syncedLyrics":"[00:01.00]hi"},{"id":2,"duration":201.5}]"#).unwrap();
+        assert_eq!(recs[0].duration, 0.0);
+        assert_eq!(recs[1].duration, 201.5);
+    }
 
     /// Live check against lrclib.net: `cargo test -- --ignored lrclib_live --nocapture`.
     #[test]
