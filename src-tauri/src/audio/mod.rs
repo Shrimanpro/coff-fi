@@ -496,8 +496,9 @@ impl Engine {
                 let regain = c.replaygain != self.cfg.replaygain || c.rg_preamp != self.cfg.rg_preamp;
                 self.cfg = c;
                 if regain {
-                    if let Some(cur) = &mut self.cur {
-                        cur.gain = rg_gain(&self.conn, cur.id, &self.cfg);
+                    // Both songs of a crossfade.
+                    for src in [&mut self.cur, &mut self.xf].into_iter().flatten() {
+                        src.gain = rg_gain(&self.conn, src.id, &self.cfg);
                     }
                 }
                 if rebuild {
