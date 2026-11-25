@@ -1051,11 +1051,16 @@ fn get_sleep(st: State<AppState>) -> SleepState {
 /// Sleep timer. `mode`: "off" | "minutes" (pause after `minutes`) | "end_of_track".
 #[tauri::command]
 fn sleep_timer(app: AppHandle, st: State<AppState>, mode: String, minutes: Option<f64>) -> Res<SleepState> {
+    // Validate before cancelling the running timer, so a rejected call leaves it as it was.
+    let mins = match mode.as_str() {
+        "minutes" => Some(minutes.filter(|m| *m > 0.0).ok_or("Pick how many minutes")?),
+        "end_of_track" | "off" => None,
+        _ => return Err(format!("unknown sleep mode {mode}")),
+    };
     let generation = st.sleep_gen.fetch_add(1, Ordering::AcqRel) + 1;
     st.player.send(Cmd::StopAfterCurrent(mode == "end_of_track"));
-    let state = match mode.as_str() {
-        "minutes" => {
-            let mins = minutes.filter(|m| *m > 0.0).ok_or("Pick how many minutes")?;
+    let state = match mins {
+        Some(mins) => {
             let until = db::now() * 1000 + (mins * 60_000.0) as i64;
             let app = app.clone();
             std::thread::spawn(move || {
@@ -1069,9 +1074,7 @@ fn sleep_timer(app: AppHandle, st: State<AppState>, mode: String, minutes: Optio
             });
             SleepState { mode, until: Some(until) }
         }
-        "end_of_track" => SleepState { mode, until: None },
-        "off" => SleepState { mode, until: None },
-        _ => return Err(format!("unknown sleep mode {mode}")),
+        None => SleepState { mode, until: None },
     };
     *st.sleep.lock() = state.clone();
     let _ = app.emit("sleep://changed", &state);
