@@ -316,11 +316,17 @@ struct Engine {
     xbuf: Vec<f32>,
     background: bool,
     ext: Option<Ext>,
+    /// Output watchdog: last callback count seen, and when it last moved.
+    wd_seen: u64,
+    wd_at: Instant,
+    last_reopen: Option<Instant>,
 }
 
 /// How far ahead of the device the engine decodes, in seconds.
 const LEAD_FOREGROUND: f64 = 0.3;
 const LEAD_BACKGROUND: f64 = 1.6;
+/// No device callback for this long while we expect sound means the stream died under us.
+const STALLED_OUTPUT: Duration = Duration::from_millis(1200);
 /// While playing, a state event is sent at least this often (the UI interpolates in between).
 const HEARTBEAT: Duration = Duration::from_secs(5);
 
@@ -355,6 +361,9 @@ impl Engine {
             xbuf: Vec::new(),
             background: false,
             ext: None,
+            wd_seen: 0,
+            wd_at: Instant::now(),
+            last_reopen: None,
         }
     }
 
@@ -374,6 +383,7 @@ impl Engine {
                 }
                 self.track_position();
             }
+            self.watchdog();
             if let Some(o) = &mut self.out {
                 o.idle();
             }
@@ -421,6 +431,7 @@ impl Engine {
     /// Drops the output stream and reopens it (on `self.device`, or the current default),
     /// resuming the audible song where it was.
     fn reopen_output(&mut self) {
+        self.last_reopen = Some(Instant::now());
         if self.ext.is_some() {
             // Spotify has its own output; ours is reopened on the next local track.
             self.out = None;
@@ -432,14 +443,46 @@ impl Engine {
         let playing = self.playing;
         self.out = None;
         if let Some(id) = id {
-            let _ = self.load(id, pos, playing);
+            if let Err(e) = self.load(id, pos, playing) {
+                // No usable output right now: stop claiming to play.
+                (self.emit)(Event::Error(format!("{e:#}")));
+                self.playing = false;
+            }
         }
+    }
+
+    /// Notices an output stream that died without telling us (iOS stops the audio unit on an
+    /// interruption; a device can vanish) and rebuilds it, instead of sitting "playing" in
+    /// silence with the position frozen.
+    fn watchdog(&mut self) {
+        let Some(o) = &self.out else { return };
+        let expect_sound = o.running() && (self.playing || !o.flushed());
+        let seen = o.callbacks();
+        if o.failed() || !expect_sound || seen != self.wd_seen {
+            let failed = o.failed();
+            self.wd_seen = seen;
+            self.wd_at = Instant::now();
+            if !failed {
+                return;
+            }
+        } else if self.wd_at.elapsed() < STALLED_OUTPUT {
+            return;
+        }
+        if self.last_reopen.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+            return;
+        }
+        eprintln!("audio: output stopped responding, reopening it");
+        self.reopen_output();
+        self.wd_at = Instant::now();
+        self.publish(true);
     }
 
     fn ensure_output(&mut self) -> Result<()> {
         if self.out.is_none() {
             let o = Output::open(self.device.as_deref(), self.volume)?;
             self.eq = Some(Equalizer::new(&self.eq_cfg, o.rate));
+            self.wd_seen = o.callbacks();
+            self.wd_at = Instant::now();
             self.written = o.played();
             self.out = Some(o);
         }

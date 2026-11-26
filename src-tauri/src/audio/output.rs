@@ -16,6 +16,11 @@ pub struct Shared {
     flush_ack: AtomicU64,
     /// True once a pause fade has fully reached silence.
     pub silent: AtomicBool,
+    /// Device callbacks so far. If this stops moving while we expect sound, the system has
+    /// stopped the stream under us (an iOS audio interruption, a device that went away).
+    callbacks: AtomicU64,
+    /// The stream reported an error.
+    failed: AtomicBool,
 }
 
 pub struct Output {
@@ -64,6 +69,8 @@ impl Output {
             flush_req: AtomicU64::new(0),
             flush_ack: AtomicU64::new(0),
             silent: AtomicBool::new(true),
+            callbacks: AtomicU64::new(0),
+            failed: AtomicBool::new(false),
         });
         let sc: cpal::StreamConfig = cfg.clone().into();
         let stream = match cfg.sample_format() {
@@ -114,6 +121,19 @@ impl Output {
     pub fn played(&self) -> u64 {
         self.shared.played.load(Acquire)
     }
+
+    /// Whether we've asked the device to run the callback.
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
+    pub fn callbacks(&self) -> u64 {
+        self.shared.callbacks.load(Relaxed)
+    }
+
+    pub fn failed(&self) -> bool {
+        self.shared.failed.load(Relaxed)
+    }
 }
 
 fn build<T: SizedSample + FromSample<f32>>(
@@ -127,9 +147,11 @@ fn build<T: SizedSample + FromSample<f32>>(
     let mut fade = 0f32;
     let mut vol = f32::from_bits(sh.volume.load(Relaxed));
     let step = 1.0 / (cfg.sample_rate.0 as f32 * 0.015); // 15 ms fades on pause/resume
+    let err_sh = sh.clone();
     let stream = dev.build_output_stream(
         cfg,
         move |data: &mut [T], _| {
+            sh.callbacks.fetch_add(1, Relaxed);
             let req = sh.flush_req.load(Acquire);
             if req != seen_flush {
                 let n = cons.slots();
@@ -179,7 +201,13 @@ fn build<T: SizedSample + FromSample<f32>>(
             }
             sh.played.fetch_add(played, AcqRel);
         },
-        |e| eprintln!("audio stream error: {e}"),
+        move |e| {
+            eprintln!("audio stream error: {e}");
+            // Device gone or invalidated: the engine reopens the output.
+            if matches!(e, cpal::StreamError::DeviceNotAvailable) {
+                err_sh.failed.store(true, Relaxed);
+            }
+        },
         None,
     )?;
     Ok(stream)
