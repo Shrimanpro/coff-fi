@@ -59,9 +59,9 @@ impl Output {
         let cfg = dev.default_output_config()?;
         let rate = cfg.sample_rate().0;
         let channels = cfg.channels() as usize;
-        // Room for 2 s of stereo audio. The engine decides how much of it to fill (a short lead in
+        // Room for 4 s of stereo audio. The engine decides how much of it to fill (a short lead in
         // the foreground so EQ changes feel live, a long one in the background to wake up rarely).
-        let (prod, cons) = RingBuffer::<f32>::new(rate as usize * 2 * 2);
+        let (prod, cons) = RingBuffer::<f32>::new(rate as usize * 2 * 4);
         let shared = Arc::new(Shared {
             volume: AtomicU32::new(gain(volume).to_bits()),
             paused: AtomicBool::new(true),

@@ -324,7 +324,7 @@ struct Engine {
 
 /// How far ahead of the device the engine decodes, in seconds.
 const LEAD_FOREGROUND: f64 = 0.3;
-const LEAD_BACKGROUND: f64 = 1.6;
+const LEAD_BACKGROUND: f64 = 3.0;
 /// No device callback for this long while we expect sound means the stream died under us.
 const STALLED_OUTPUT: Duration = Duration::from_millis(1200);
 /// While playing, a state event is sent at least this often (the UI interpolates in between).
@@ -402,11 +402,16 @@ impl Engine {
     /// it immediately through the channel.
     fn wait(&self) -> Duration {
         if self.ext.is_some() {
-            return Duration::from_millis(250);
+            return Duration::from_millis(if self.playing { 250 } else { 5000 });
         }
-        let (true, Some(o)) = (self.playing, &self.out) else { return Duration::from_millis(250) };
+        let Some(o) = &self.out else { return IDLE_WAIT };
+        if !self.playing {
+            // Paused: only the fade-out has to finish (then the stream is stopped); after that
+            // there's nothing to do until a command arrives.
+            return if o.running() { Duration::from_millis(50) } else { IDLE_WAIT };
+        }
         if !o.flushed() {
-            return Duration::from_millis(5);
+            return Duration::from_millis(20);
         }
         let rate = o.rate as f64;
         let played = o.played();
@@ -971,8 +976,11 @@ impl Engine {
     }
 }
 
+/// How long the player thread sleeps when nothing is playing (commands still wake it at once).
+const IDLE_WAIT: Duration = Duration::from_secs(30);
+
 fn wait_clamp(secs: f64) -> Duration {
-    Duration::from_secs_f64(secs.clamp(0.005, 1.0))
+    Duration::from_secs_f64(secs.clamp(0.005, 2.0))
 }
 
 fn rg_gain(conn: &rusqlite::Connection, id: i64, cfg: &PlaybackCfg) -> f32 {
@@ -995,6 +1003,6 @@ mod tests {
         assert_eq!(wait_clamp(0.0), Duration::from_millis(5));
         assert_eq!(wait_clamp(-3.0), Duration::from_millis(5));
         assert_eq!(wait_clamp(0.15), Duration::from_secs_f64(0.15));
-        assert_eq!(wait_clamp(9.0), Duration::from_secs(1));
+        assert_eq!(wait_clamp(9.0), Duration::from_secs(2));
     }
 }
