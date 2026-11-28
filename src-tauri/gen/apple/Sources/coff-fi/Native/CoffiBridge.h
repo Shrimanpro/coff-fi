@@ -14,7 +14,9 @@ typedef struct {
     // JSON {title, artist, album, duration, cover} or NULL when nothing is loaded.
     void (*now_playing)(const char *json);
     void (*playback)(bool has_track, bool playing, double position, double rate);
-    // "airplay" | "pick_folder" | "refresh_shortcuts"
+    // "airplay" | "pick_folder" | "pick_exclude" | "refresh_shortcuts" | "haptic:<kind>" |
+    // "orient:any" | "orient:portrait" | "awake:on" | "awake:off" |
+    // "audio:activate" (handled synchronously)
     void (*request)(const char *what);
 } CoffiCallbacks;
 

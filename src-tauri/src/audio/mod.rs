@@ -165,11 +165,14 @@ struct Rs {
 
 impl Rs {
     fn new(ratio: f64) -> Result<Self> {
+        // iPhone: half the taps (still well above audible quality for 44.1 ↔ 48 kHz) to save
+        // battery; usually not needed at all since the session asks for 44.1 kHz hardware.
+        let taps = if cfg!(target_os = "ios") { 64 } else { 128 };
         let p = SincInterpolationParameters {
-            sinc_len: 128,
+            sinc_len: taps,
             f_cutoff: 0.95,
             interpolation: SincInterpolationType::Linear,
-            oversampling_factor: 128,
+            oversampling_factor: taps,
             window: WindowFunction::BlackmanHarris2,
         };
         Ok(Self { r: SincFixedIn::new(ratio, 1.0, p, 1024, 2)?, inp: [Vec::new(), Vec::new()] })
@@ -749,6 +752,10 @@ impl Engine {
             return;
         }
         self.playing = on && !self.bounds.is_empty();
+        #[cfg(target_os = "ios")]
+        if self.playing {
+            crate::native::activate_audio();
+        }
         if let Some(o) = &mut self.out {
             o.set_playing(self.playing);
         }

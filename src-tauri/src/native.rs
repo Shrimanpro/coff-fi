@@ -163,6 +163,13 @@ pub extern "C" fn coffi_lifecycle(event: *const c_char) {
     }
 }
 
+/// Asks Swift to activate the audio session before sound starts (synchronous on the Swift
+/// side). Activating only when playing, not at launch, leaves other apps' audio alone until
+/// Coff-fi actually plays.
+pub fn activate_audio() {
+    request("audio:activate");
+}
+
 /// The user picked a music folder in the Files app (path of the security-scoped folder, or
 /// null when cancelled).
 #[no_mangle]

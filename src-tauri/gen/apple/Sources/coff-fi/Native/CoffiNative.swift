@@ -34,6 +34,11 @@ final class CoffiNative: NSObject {
             request: { what in
                 guard let what else { return }
                 let w = String(cString: what)
+                // Must happen before the engine starts its output, so not deferred to main.
+                if w == "audio:activate" {
+                    CoffiNative.shared.activate()
+                    return
+                }
                 DispatchQueue.main.async { CoffiNative.shared.handle(request: w) }
             }
         ))
@@ -49,6 +54,8 @@ final class CoffiNative: NSObject {
 
     // MARK: Audio session
 
+    /// Sets the category only. The session is activated when sound is about to start
+    /// (`activate()`), not at launch, so opening Coff-fi doesn't stop a podcast in another app.
     private func configureSession() {
         let s = AVAudioSession.sharedInstance()
         do {
@@ -56,7 +63,9 @@ final class CoffiNative: NSObject {
             try s.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
             // Bigger render buffers mean fewer audio callbacks (the engine buffers far ahead anyway).
             try? s.setPreferredIOBufferDuration(0.046)
-            try s.setActive(true)
+            // Most music is 44.1 kHz: running the hardware at that rate (when the route allows it)
+            // spares the engine from resampling every sample.
+            try? s.setPreferredSampleRate(44_100)
         } catch {
             NSLog("Coff-fi: audio session error \(error)")
         }
@@ -66,8 +75,21 @@ final class CoffiNative: NSObject {
         nc.addObserver(self, selector: #selector(mediaReset(_:)), name: AVAudioSession.mediaServicesWereResetNotification, object: s)
     }
 
+    /// Activates the audio session. Called (from any thread) right before the engine plays.
+    @discardableResult
+    func activate() -> Bool {
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            return true
+        } catch {
+            NSLog("Coff-fi: couldn't activate the audio session: \(error)")
+            return false
+        }
+    }
+
     @objc private func interrupted(_ n: Notification) {
-        guard let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+        guard let info = n.userInfo,
+              let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
