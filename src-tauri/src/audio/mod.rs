@@ -1,5 +1,6 @@
 pub(crate) mod decoder;
 pub mod eq;
+pub mod limiter;
 pub mod output;
 
 use std::collections::VecDeque;
@@ -19,7 +20,12 @@ use crate::queue::Queue;
 use crate::settings::{self, ReplayGain};
 use decoder::Decoder;
 use eq::Equalizer;
+use limiter::Limiter;
 use output::Output;
+
+/// Extra loudness on top of full scale, kept clean by [`Limiter`]. Only on iPhone, where the
+/// phone's own volume curve leaves full-volume playback quieter than other apps.
+const MAKEUP_DB: f32 = if cfg!(target_os = "ios") { 6.0 } else { 0.0 };
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlaybackCfg {
@@ -324,6 +330,7 @@ struct Engine {
     xbuf: Vec<f32>,
     background: bool,
     ext: Option<Ext>,
+    limiter: Option<Limiter>,
     /// Output watchdog: last callback count seen, and when it last moved.
     wd_seen: u64,
     wd_at: Instant,
@@ -369,6 +376,7 @@ impl Engine {
             xbuf: Vec::new(),
             background: false,
             ext: None,
+            limiter: None,
             wd_seen: 0,
             wd_at: Instant::now(),
             last_reopen: None,
@@ -494,6 +502,7 @@ impl Engine {
         if self.out.is_none() {
             let o = Output::open(self.device.as_deref(), self.volume)?;
             self.eq = Some(Equalizer::new(&self.eq_cfg, o.rate));
+            self.limiter = (MAKEUP_DB > 0.0).then(|| Limiter::new(MAKEUP_DB, o.rate));
             self.wd_seen = o.callbacks();
             self.wd_at = Instant::now();
             self.written = o.played();
@@ -913,6 +922,9 @@ impl Engine {
             }
             if let Some(eq) = &mut self.eq {
                 eq.process(&mut self.mix);
+            }
+            if let Some(l) = &mut self.limiter {
+                l.process(&mut self.mix);
             }
             let o = self.out.as_mut().expect("output exists");
             if let Ok(chunk) = o.prod.write_chunk_uninit(self.mix.len()) {

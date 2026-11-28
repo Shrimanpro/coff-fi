@@ -131,7 +131,8 @@ impl Default for Settings {
             watch: true,
             eq: Eq::default(),
             eq_presets: Vec::new(),
-            volume: 0.8,
+            // iPhone: start at full app volume (the phone's own buttons do the rest).
+            volume: if cfg!(target_os = "ios") { 1.0 } else { 0.8 },
             output_device: None,
             gapless: true,
             crossfade: 0.0,
