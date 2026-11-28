@@ -19,8 +19,10 @@ final class CoffiNative: NSObject {
 
     private var nowPlaying: [String: Any] = [:]
     private var resumeAfterInterruption = false
-    private var isPlaying = false
     private var commandsAttached = false
+    private var observersInstalled = false
+    /// Pending output rebuild after a route change (several notifications often arrive at once).
+    private var restartWork: DispatchWorkItem?
 
     func install() {
         coffi_native_register(CoffiCallbacks(
@@ -44,6 +46,8 @@ final class CoffiNative: NSObject {
         ))
         UIDevice.current.name.withCString { coffi_set_device_name($0) }
         configureSession()
+        // Lock-screen and headphone controls work right after launch, before anything has loaded.
+        attachCommands()
         observeLifecycle()
         FolderAccess.restore()
         SiriSupport.install()
@@ -69,6 +73,8 @@ final class CoffiNative: NSObject {
         } catch {
             NSLog("Coff-fi: audio session error \(error)")
         }
+        guard !observersInstalled else { return }
+        observersInstalled = true
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(interrupted(_:)), name: AVAudioSession.interruptionNotification, object: s)
         nc.addObserver(self, selector: #selector(routeChanged(_:)), name: AVAudioSession.routeChangeNotification, object: s)
@@ -93,16 +99,17 @@ final class CoffiNative: NSObject {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
-            // A call, alarm or Siri took over audio.
-            resumeAfterInterruption = isPlaying
+            // A call, alarm, Siri or another app took over audio. iOS has already stopped our
+            // output; pause the engine so its state matches.
+            resumeAfterInterruption = resumeAfterInterruption || coffi_is_playing()
             coffi_control(1, 0)
         case .ended:
-            let opts = (n.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt).map(AVAudioSession.InterruptionOptions.init) ?? []
-            try? AVAudioSession.sharedInstance().setActive(true)
-            if resumeAfterInterruption && opts.contains(.shouldResume) {
-                coffi_control(0, 0)
-            }
+            let opts = (info[AVAudioSessionInterruptionOptionKey] as? UInt).map(AVAudioSession.InterruptionOptions.init) ?? []
+            let resume = resumeAfterInterruption && opts.contains(.shouldResume)
             resumeAfterInterruption = false
+            if resume { activate() }
+            // The stopped output unit doesn't restart by itself: rebuild it, then resume.
+            coffi_audio_restart(resume ? 1 : -1)
         @unknown default:
             break
         }
@@ -111,14 +118,36 @@ final class CoffiNative: NSObject {
     @objc private func routeChanged(_ n: Notification) {
         guard let raw = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
               let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
-        // Headphones unplugged / Bluetooth disconnected: pause instead of blasting the speaker.
-        if reason == .oldDeviceUnavailable {
+        switch reason {
+        case .oldDeviceUnavailable:
+            // Headphones unplugged / Bluetooth disconnected: pause instead of blasting the speaker,
+            // and rebuild the output for the new route.
             coffi_control(1, 0)
+            scheduleRestart()
+        case .newDeviceAvailable, .override, .routeConfigurationChange, .categoryChange:
+            // Bluetooth / CarPlay / AirPlay connected or the route was reconfigured: the output
+            // may now run at another sample rate or have been stopped; rebuild it, keeping
+            // the play state.
+            scheduleRestart()
+        default:
+            break
         }
     }
 
+    private func scheduleRestart() {
+        restartWork?.cancel()
+        let work = DispatchWorkItem { coffi_audio_restart(-1) }
+        restartWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
     @objc private func mediaReset(_ n: Notification) {
+        // The audio server restarted: every audio object is gone. Set the session up again and
+        // rebuild the output.
         configureSession()
+        let playing = coffi_is_playing()
+        if playing { activate() }
+        coffi_audio_restart(playing ? 1 : -1)
     }
 
     // MARK: Now Playing (lock screen, Control Center, Dynamic Island)
@@ -127,19 +156,25 @@ final class CoffiNative: NSObject {
         guard !commandsAttached else { return }
         commandsAttached = true
         let c = MPRemoteCommandCenter.shared()
-        c.playCommand.addTarget { _ in coffi_control(0, 0); return .success }
-        c.pauseCommand.addTarget { _ in coffi_control(1, 0); return .success }
-        c.togglePlayPauseCommand.addTarget { _ in coffi_control(2, 0); return .success }
-        c.nextTrackCommand.addTarget { _ in coffi_control(3, 0); return .success }
-        c.previousTrackCommand.addTarget { _ in coffi_control(4, 0); return .success }
-        c.stopCommand.addTarget { _ in coffi_control(5, 0); return .success }
-        c.changePlaybackPositionCommand.addTarget { e in
-            guard let e = e as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            coffi_control(6, e.positionTime)
+        // Reports failure while the core is still starting, so iOS doesn't think it worked.
+        func run(_ cmd: Int32, _ value: Double = 0) -> MPRemoteCommandHandlerStatus {
+            guard coffi_ready() else { return .commandFailed }
+            if cmd == 0 || (cmd == 2 && !coffi_is_playing()) { CoffiNative.shared.activate() }
+            coffi_control(cmd, value)
             return .success
         }
+        c.playCommand.addTarget { _ in run(0) }
+        c.pauseCommand.addTarget { _ in run(1) }
+        c.togglePlayPauseCommand.addTarget { _ in run(2) }
+        c.nextTrackCommand.addTarget { _ in run(3) }
+        c.previousTrackCommand.addTarget { _ in run(4) }
+        c.stopCommand.addTarget { _ in run(5) }
+        c.changePlaybackPositionCommand.addTarget { e in
+            guard let e = e as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            return run(6, e.positionTime)
+        }
         c.likeCommand.localizedTitle = "Favorite"
-        c.likeCommand.addTarget { _ in coffi_control(8, 0); return .success }
+        c.likeCommand.addTarget { _ in run(8) }
         c.skipForwardCommand.isEnabled = false
         c.skipBackwardCommand.isEnabled = false
     }
@@ -159,7 +194,7 @@ final class CoffiNative: NSObject {
             MPMediaItemPropertyAlbumTitle: m["album"] as? String ?? "",
             MPMediaItemPropertyPlaybackDuration: m["duration"] as? Double ?? 0,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: 0.0,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: coffi_is_playing() ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
         if let path = m["cover"] as? String, let img = UIImage(contentsOfFile: path) {
@@ -170,7 +205,6 @@ final class CoffiNative: NSObject {
     }
 
     private func setPlayback(hasTrack: Bool, playing: Bool, position: Double, rate: Double) {
-        isPlaying = playing
         guard hasTrack, !nowPlaying.isEmpty else { return }
         nowPlaying[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
         nowPlaying[MPNowPlayingInfoPropertyPlaybackRate] = playing ? rate : 0.0

@@ -163,6 +163,26 @@ pub extern "C" fn coffi_lifecycle(event: *const c_char) {
     }
 }
 
+/// Whether the engine is playing (or about to: a command to play is what matters to Swift when
+/// deciding whether to resume after an interruption).
+#[no_mangle]
+pub extern "C" fn coffi_is_playing() -> bool {
+    APP.get().and_then(|a| a.try_state::<AppState>()).is_some_and(|st| st.player.status.read().playing)
+}
+
+/// Rebuilds the audio output after the system stopped it (interruption ended, route change,
+/// media services reset). `resume`: 1 play, 0 pause, anything else keeps the current state.
+#[no_mangle]
+pub extern "C" fn coffi_audio_restart(resume: i32) {
+    let Some(st) = APP.get().and_then(|a| a.try_state::<AppState>()) else { return };
+    let resume = match resume {
+        1 => Some(true),
+        0 => Some(false),
+        _ => None,
+    };
+    st.player.send(crate::audio::Cmd::RestartOutput { resume });
+}
+
 /// Asks Swift to activate the audio session before sound starts (synchronous on the Swift
 /// side). Activating only when playing, not at launch, leaves other apps' audio alone until
 /// Coff-fi actually plays.

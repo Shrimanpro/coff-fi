@@ -28,6 +28,10 @@ void coffi_lifecycle(const char *event);
 void coffi_folder_picked(const char *path);
 // Default name shown to other Coff-fi devices on the network.
 void coffi_set_device_name(const char *name);
+// Engine state, for deciding whether to resume after an interruption.
+bool coffi_is_playing(void);
+// Rebuild the audio output; resume: 1 play, 0 pause, -1 keep.
+void coffi_audio_restart(int32_t resume);
 
 bool coffi_ready(void);
 // JSON array of {kind, id, name, subtitle}; free with coffi_string_free.

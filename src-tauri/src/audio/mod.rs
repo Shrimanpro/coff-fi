@@ -64,6 +64,11 @@ pub enum Cmd {
     /// stream is bound to the device it was opened on, so it's reopened on the new default.
     #[cfg_attr(mobile, allow(dead_code))]
     DefaultOutputChanged,
+    /// Rebuild the output stream (iOS: after an audio interruption, a route change or a media
+    /// services reset, the system stops our stream without telling cpal). `resume` sets the
+    /// play state afterwards; None keeps it.
+    #[cfg_attr(desktop, allow(dead_code))]
+    RestartOutput { resume: Option<bool> },
 }
 
 /// What the external (Spotify web) player should do. The engine stays the single owner of the
@@ -564,6 +569,14 @@ impl Engine {
             Cmd::Device(d) => {
                 self.device = d;
                 self.reopen_output();
+            }
+            Cmd::RestartOutput { resume } => {
+                if self.ext.is_none() && self.out.is_some() {
+                    self.reopen_output();
+                }
+                if let Some(on) = resume {
+                    self.set_playing(on);
+                }
             }
             Cmd::StopAfterCurrent(on) => {
                 self.stop_after = on;
