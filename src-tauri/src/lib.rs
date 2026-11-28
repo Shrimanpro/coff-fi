@@ -16,6 +16,7 @@ mod tv;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use parking_lot::{Mutex, RwLock};
 use rusqlite::{params, Connection};
@@ -241,6 +242,34 @@ fn set_volume(st: State<AppState>, volume: f32) -> Res<()> {
         s.clone()
     };
     save_settings(&st.cfg_db.lock(), &s)
+}
+
+/// Where playback was, so a relaunch (after iOS ended the app in the background) picks the
+/// song up where it stopped instead of from the start.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ResumePoint {
+    track: i64,
+    position: f64,
+}
+
+/// Saves the resume point on pause and every 10 s while playing.
+fn remember_position(st: &AppState, s: &audio::Status) {
+    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let Some(track) = s.track_id else { return };
+    {
+        let mut last = LAST.lock();
+        let due = match *last {
+            None => true,
+            Some((at, was_playing)) => was_playing != s.playing || (s.playing && at.elapsed() >= Duration::from_secs(10)),
+        };
+        if !due {
+            return;
+        }
+        *last = Some((Instant::now(), s.playing));
+    }
+    if let Ok(v) = serde_json::to_string(&ResumePoint { track, position: s.position }) {
+        let _ = db::set_setting(&st.cfg_db.lock(), "resume", &v);
+    }
 }
 
 #[tauri::command]
@@ -879,6 +908,14 @@ fn set_background(app: &AppHandle, on: bool) {
         let track = status.track_id.and_then(|id| db::track(&st.db.lock(), id).ok().flatten());
         let _ = app.emit("player://track", &track);
         let _ = app.emit("player://state", status);
+    } else {
+        // iOS may end the app while it's in the background; keep the spot.
+        let status = st.player.status.read().clone();
+        if let Some(track) = status.track_id {
+            if let Ok(v) = serde_json::to_string(&ResumePoint { track, position: status.position }) {
+                let _ = db::set_setting(&st.cfg_db.lock(), "resume", &v);
+            }
+        }
     }
 }
 
@@ -887,6 +924,7 @@ fn on_player_event(app: &AppHandle, e: Event) {
     match e {
         Event::State(s) => {
             st.integrations.send(Msg::Playback { playing: s.playing, position: s.position });
+            remember_position(&st, &s);
             if let Ok(json) = serde_json::to_string(&s) {
                 remote::server::broadcast("player://state", &json);
             }
@@ -1064,7 +1102,7 @@ fn sleep_timer(app: AppHandle, st: State<AppState>, mode: String, minutes: Optio
             let until = db::now() * 1000 + (mins * 60_000.0) as i64;
             let app = app.clone();
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs_f64(mins * 60.0));
+                std::thread::sleep(Duration::from_secs_f64(mins * 60.0));
                 let st = app.state::<AppState>();
                 if st.sleep_gen.load(Ordering::Acquire) == generation {
                     st.player.send(Cmd::SetPlaying(false));
@@ -1228,8 +1266,16 @@ pub fn run() {
             let q = load_current_queue(&conn, &s);
             let random = library::random_ids(&conn).unwrap_or_default();
 
+            let resume = db::get_setting(&cfg_conn, "resume")
+                .ok()
+                .flatten()
+                .and_then(|v| serde_json::from_str::<ResumePoint>(&v).ok())
+                .filter(|r| q.current() == Some(r.track));
             let h = app.handle().clone();
             let player = Player::spawn(db_path.clone(), &s, q, move |e| on_player_event(&h, e));
+            if let Some(r) = resume {
+                player.send(Cmd::ResumeAt { id: r.track, position: r.position });
+            }
 
             #[cfg(windows)]
             let hwnd = app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize);
@@ -1272,7 +1318,7 @@ pub fn run() {
             if let Ok(js) = std::env::var("COFFI_EVAL") {
                 let h = app.handle().clone();
                 std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    std::thread::sleep(Duration::from_secs(5));
                     if let Some(w) = h.get_webview_window("main") {
                         let _ = w.eval(&js);
                     }

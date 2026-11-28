@@ -75,6 +75,8 @@ pub enum Cmd {
     /// play state afterwards; None keeps it.
     #[cfg_attr(desktop, allow(dead_code))]
     RestartOutput { resume: Option<bool> },
+    /// After a relaunch: the first Play of track `id` starts at `position` instead of 0:00.
+    ResumeAt { id: i64, position: f64 },
 }
 
 /// What the external (Spotify web) player should do. The engine stays the single owner of the
@@ -335,6 +337,7 @@ struct Engine {
     wd_seen: u64,
     wd_at: Instant,
     last_reopen: Option<Instant>,
+    resume: Option<(i64, f64)>,
 }
 
 /// How far ahead of the device the engine decodes, in seconds.
@@ -380,6 +383,7 @@ impl Engine {
             wd_seen: 0,
             wd_at: Instant::now(),
             last_reopen: None,
+            resume: None,
         }
     }
 
@@ -523,6 +527,14 @@ impl Engine {
                 }
             }
             Cmd::SetPlaying(on) => self.set_playing(on),
+            Cmd::ResumeAt { id, position } => {
+                self.resume = Some((id, position));
+                // Show the remembered spot until something is loaded.
+                if self.bounds.is_empty() && self.ext.is_none() {
+                    let st = Status { track_id: Some(id), playing: false, position, duration: 0.0 };
+                    *self.status.write() = st;
+                }
+            }
             Cmd::Toggle => self.set_playing(!self.playing),
             Cmd::Seek(s) => self.seek(s),
             Cmd::Next => {
@@ -652,6 +664,7 @@ impl Engine {
     }
 
     fn load(&mut self, id: i64, start: f64, play: bool) -> Result<()> {
+        self.resume = None;
         let t = db::track(&self.conn, id)?.ok_or_else(|| anyhow!("track {id} is no longer in the library"))?;
         if t.path.starts_with(crate::spotify::PREFIX) {
             return Ok(self.load_ext(id, t.path, t.duration, start, play));
@@ -769,7 +782,8 @@ impl Engine {
         if on && self.bounds.is_empty() {
             let id = self.queue.lock().current();
             if let Some(id) = id {
-                self.handle(Cmd::Load { id, start: 0.0, play: true });
+                let start = self.resume.filter(|(r, _)| *r == id).map_or(0.0, |(_, p)| p);
+                self.handle(Cmd::Load { id, start, play: true });
             }
             return;
         }
