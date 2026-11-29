@@ -908,6 +908,9 @@ fn set_background(app: &AppHandle, on: bool) {
         let track = status.track_id.and_then(|id| db::track(&st.db.lock(), id).ok().flatten());
         let _ = app.emit("player://track", &track);
         let _ = app.emit("player://state", status);
+        // Events skipped while in the background.
+        let _ = app.emit("queue://changed", ());
+        offline::refresh();
     } else {
         // iOS may end the app while it's in the background; keep the spot.
         let status = st.player.status.read().clone();
@@ -937,7 +940,11 @@ fn on_player_event(app: &AppHandle, e: Event) {
         }
         Event::Track(id) => {
             let track = id.and_then(|id| db::track(&st.db.lock(), id).ok().flatten());
-            let _ = app.emit("player://track", &track);
+            // In the background nobody sees the UI; it's brought up to date on return.
+            let visible = !in_background();
+            if visible {
+                let _ = app.emit("player://track", &track);
+            }
             if let Some(t) = &track {
                 navidrome::scrobble(&t.path, false);
                 // Warm the lyrics cache so the full-screen view has them immediately.
@@ -948,7 +955,9 @@ fn on_player_event(app: &AppHandle, e: Event) {
                     }
                 });
             }
-            let _ = app.emit("queue://changed", ());
+            if visible {
+                let _ = app.emit("queue://changed", ());
+            }
             let q = st.player.queue.lock().clone();
             let _ = persist_current(&mut st.db.lock(), &q);
             update_cache(&st);

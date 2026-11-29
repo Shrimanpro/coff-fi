@@ -401,9 +401,18 @@ pub fn status() -> Status {
     }
 }
 
+/// Sends the current download status to the UI (after it was skipped in the background).
+pub fn refresh() {
+    emit(true);
+}
+
 /// Tells the UI. `force`: always; otherwise at most twice a second (progress).
 fn emit(force: bool) {
     let Some(app) = APP.get() else { return };
+    // Building the status checks every downloaded file; nobody sees it in the background.
+    if crate::in_background() {
+        return;
+    }
     {
         let mut st = STATE.lock();
         if !force && st.last_emit.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {

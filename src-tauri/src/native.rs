@@ -156,8 +156,12 @@ pub extern "C" fn coffi_lifecycle(event: *const c_char) {
     if ev == "foreground" {
         crate::set_background(app, false);
         // There's no file watcher on iOS; pick up files added through the Files app instead.
+        // At most every few minutes: a full walk on every unlock costs battery for nothing.
+        static LAST: parking_lot::Mutex<Option<std::time::Instant>> = parking_lot::Mutex::new(None);
         let st = app.state::<AppState>();
-        if !st.remote() {
+        let due = LAST.lock().is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(300));
+        if !st.remote() && due {
+            *LAST.lock() = Some(std::time::Instant::now());
             crate::rescan_now(app);
         }
     }
