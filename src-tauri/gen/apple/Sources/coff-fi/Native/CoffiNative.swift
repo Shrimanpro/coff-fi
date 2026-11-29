@@ -49,6 +49,7 @@ final class CoffiNative: NSObject {
         // Lock-screen and headphone controls work right after launch, before anything has loaded.
         attachCommands()
         observeLifecycle()
+        observeScreens()
         FolderAccess.restore()
         SiriSupport.install()
         Haptics.prepare()
@@ -248,6 +249,19 @@ final class CoffiNative: NSObject {
     }
 
     // MARK: Lifecycle
+
+    /// Screen Mirroring to an Apple TV adds a screen; the TV view follows it. Event-driven so the
+    /// core doesn't have to poll for screens.
+    private func observeScreens() {
+        let nc = NotificationCenter.default
+        let names: [Notification.Name] = [
+            UIScreen.didConnectNotification, UIScreen.didDisconnectNotification,
+            UIScene.willConnectNotification, UIScene.didDisconnectNotification,
+        ]
+        for name in names {
+            nc.addObserver(forName: name, object: nil, queue: .main) { _ in coffi_screens_changed() }
+        }
+    }
 
     private func observeLifecycle() {
         NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in

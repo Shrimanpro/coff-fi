@@ -261,9 +261,14 @@ fn sync(app: &AppHandle) -> TvState {
 }
 
 /// Watches for displays coming and going. `armed`: initial "Show on TV" state.
+///
+/// Desktop polls (tao has no display-change event). iOS doesn't: the Swift layer calls
+/// [`screens_changed`] on UIScreen / UIScene connect and disconnect notifications, so the
+/// phone isn't woken every 1.5 s for the whole session.
 pub fn init(app: &AppHandle, armed: bool) {
     ARMED.store(armed, Ordering::Release);
     let app = app.clone();
+    #[cfg(desktop)]
     std::thread::Builder::new()
         .name("tv".into())
         .spawn(move || loop {
@@ -271,6 +276,20 @@ pub fn init(app: &AppHandle, armed: bool) {
             std::thread::sleep(Duration::from_millis(1500));
         })
         .expect("spawn tv watcher");
+    #[cfg(mobile)]
+    screens_changed(&app);
+}
+
+/// A display was connected or disconnected (iOS). Checks again a moment later too, since the
+/// new screen's scene may not be set up yet when the first notification arrives.
+#[cfg_attr(desktop, allow(dead_code))]
+pub fn screens_changed(app: &AppHandle) {
+    let app = app.clone();
+    let _ = std::thread::Builder::new().name("tv".into()).spawn(move || {
+        sync(&app);
+        std::thread::sleep(Duration::from_millis(1500));
+        sync(&app);
+    });
 }
 
 /// iOS: the `tv_display` setting changed.

@@ -167,6 +167,14 @@ pub extern "C" fn coffi_lifecycle(event: *const c_char) {
     }
 }
 
+/// A display was connected or disconnected (Screen Mirroring to an Apple TV).
+#[no_mangle]
+pub extern "C" fn coffi_screens_changed() {
+    if let Some(app) = APP.get() {
+        crate::tv::screens_changed(app);
+    }
+}
+
 /// Whether the engine is playing (or about to: a command to play is what matters to Swift when
 /// deciding whether to resume after an interruption).
 #[no_mangle]

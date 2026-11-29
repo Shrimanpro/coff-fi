@@ -28,6 +28,8 @@ void coffi_lifecycle(const char *event);
 void coffi_folder_picked(const char *path);
 // Default name shown to other Coff-fi devices on the network.
 void coffi_set_device_name(const char *name);
+// A display was connected or disconnected (UIScreen / UIScene notifications).
+void coffi_screens_changed(void);
 // Engine state, for deciding whether to resume after an interruption.
 bool coffi_is_playing(void);
 // Rebuild the audio output; resume: 1 play, 0 pause, -1 keep.
