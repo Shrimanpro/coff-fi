@@ -6,8 +6,8 @@
 #
 # Output: src-tauri/gen/apple/build/arm64/Coff-fi-unsigned.ipa
 #
-# The app is taken from the Xcode archive, not the exported .ipa: with a free Apple ID the
-# export step can fail depending on which device Xcode has selected, but the archive is fine.
+# The archive is built with signing turned off, so no Apple account, team or provisioning
+# profile is needed; the sideloading tool signs the app when it installs it.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,9 +21,7 @@ touch "$TMP/.start"
 
 cd "$ROOT"
 echo "==> Building iOS release…"
-if ! npx tauri ios build --export-method debugging; then
-  echo "    (export step failed — fine for an unsigned .ipa, using the archive)"
-fi
+npx tauri ios build --no-sign --archive-only --ci || true
 
 # Make sure we package what was just built, never a stale archive.
 if [ ! -d "$ARCHIVE_APP" ] || [ ! "$ARCHIVE_APP/Info.plist" -nt "$TMP/.start" ]; then
