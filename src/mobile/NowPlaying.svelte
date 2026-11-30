@@ -16,6 +16,7 @@
   import { goArtist, m, np, openSheet, stage, toggleFav, trackSheet } from "./nav.svelte";
   import Nightstand from "./Nightstand.svelte";
   import QueuePane from "./QueuePane.svelte";
+  import { page } from "../lib/visibility.svelte";
 
   const t = $derived(player.track);
   let palette = $state<string[]>([]);
@@ -262,7 +263,7 @@
 {/if}
 
 {#if t}
-  <div class="np" class:dragging bind:this={sheet} role="dialog" aria-label="Now Playing">
+  <div class="np" class:dragging class:idle={!m.nowPlaying || nightstand || !page.visible} bind:this={sheet} role="dialog" aria-label="Now Playing">
     <div class="bg">
       {#if t.cover}<img src={blurSrc(t.cover)} alt="" />{/if}
       <div class="blob b1" style:background="radial-gradient(closest-side, {c(0, '#7a2e2e')}, transparent)"></div>
@@ -303,7 +304,7 @@
         </div>
         <div class="pane">
           {#if mode === "lyrics"}
-            {#key t.id}<Lyrics trackId={t.id} />{/key}
+            {#key t.id}<Lyrics trackId={t.id} shown={m.nowPlaying && !nightstand} />{/key}
           {:else}
             <QueuePane />
           {/if}
@@ -311,7 +312,7 @@
       {/if}
 
       <div class="controls">
-        <Scrubber tone="light" {middle} />
+        <Scrubber tone="light" {middle} active={m.nowPlaying && !nightstand} />
         <div class="transport">
           <button class="tbtn side" class:on={queue.shuffle} aria-label="Shuffle" onclick={press("selection", toggleShuffle)}><Icon name="shuffle" size={21} /></button>
           <button class="tbtn" aria-label="Previous" onclick={press("light", () => api.cmd("prev"))}><Icon name="prev" size={34} /></button>
@@ -415,6 +416,14 @@
     bottom: -70vmax;
     animation-duration: 54s;
     animation-delay: -25s;
+  }
+  /* The drifting colour blobs re-blend the whole screen every frame (120 Hz on ProMotion):
+     frozen while the sheet is closed or covered, and off entirely in Low Power Mode. */
+  .np.idle .blob {
+    animation-play-state: paused;
+  }
+  :global(html.low-power) .np .blob {
+    animation: none;
   }
   @keyframes drift {
     0% {

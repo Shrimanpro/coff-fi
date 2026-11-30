@@ -2,8 +2,10 @@
   import { api } from "../lib/ipc";
   import { player, position } from "../lib/state.svelte";
   import type { Lyrics } from "../lib/types";
+  import { page } from "../lib/visibility.svelte";
 
-  let { trackId }: { trackId: number } = $props();
+  /** `shown`: on screen. Highlighting runs per frame, so it stops while hidden. */
+  let { trackId, shown = true }: { trackId: number; shown?: boolean } = $props();
 
   let lyr = $state<Lyrics | null>(null);
   let loading = $state(true);
@@ -84,7 +86,7 @@
   // Drive highlighting with rAF; only the active line's words are touched each frame.
   $effect(() => {
     if (!synced) return;
-    const playing = player.status.playing;
+    const playing = player.status.playing && shown && page.visible;
     player.status.position;
     let raf = 0;
     let words: { el: HTMLElement; chars: HTMLElement[] }[] = [];

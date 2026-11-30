@@ -50,6 +50,7 @@ final class CoffiNative: NSObject {
         attachCommands()
         observeLifecycle()
         observeScreens()
+        PowerState.install()
         FolderAccess.restore()
         SiriSupport.install()
         Haptics.prepare()
@@ -352,7 +353,6 @@ final class FolderAccess: NSObject, UIDocumentPickerDelegate {
     }
 }
 
-
 /// Haptic feedback requested by the web UI ("haptic:<kind>").
 enum Haptics {
     private static let light = UIImpactFeedbackGenerator(style: .light)
@@ -386,6 +386,28 @@ enum Haptics {
     }
 }
 
+/// Tells the web UI when Low Power Mode is on (adds `low-power` to the root element), so it can
+/// stop decorative animations.
+enum PowerState {
+    static func install() {
+        NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { _ in
+            apply()
+        }
+        apply()
+    }
+
+    static func apply(attempt: Int = 0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (attempt == 0 ? 0 : 0.5)) {
+            guard let web = WebViewTuning.webView else {
+                if attempt < 40 { apply(attempt: attempt + 1) }
+                return
+            }
+            let on = ProcessInfo.processInfo.isLowPowerModeEnabled
+            web.evaluateJavaScript("document.documentElement.classList.toggle('low-power', \(on))", completionHandler: nil)
+        }
+    }
+}
+
 /// Lets the web UI render at the display's full refresh rate (120 Hz on ProMotion iPhones).
 /// WebKit throttles page rendering updates (requestAnimationFrame, JS-driven drags) to ~60 fps
 /// by default; that's a WebKit feature flag with no public API, so it's toggled through
@@ -400,6 +422,8 @@ enum WebViewTuning {
             disable60FPSCap(web.configuration.preferences)
         }
     }
+
+    static var webView: WKWebView? { findWebView(in: UIHelpers.keyWindow) }
 
     private static func findWebView(in view: UIView?) -> WKWebView? {
         guard let view else { return nil }
@@ -429,7 +453,6 @@ enum WebViewTuning {
         NSLog("Coff-fi: 60 fps page-rendering cap \(found ? "disabled" : "not found")")
     }
 }
-
 
 /// Portrait everywhere, landscape only while Now Playing is open with Nightstand mode on.
 /// Tauri's root view controller (TaoUIViewController) exposes a settable
