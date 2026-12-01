@@ -154,6 +154,7 @@ pub fn set_offline(on: bool) {
         if !on {
             STATE.lock().failed.clear();
             pump();
+            crate::cache::retry_failed();
         }
     }
 }

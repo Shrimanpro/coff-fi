@@ -6,23 +6,41 @@
 //! deleted and missing ones are downloaded, at most [`PARALLEL`] at a time. It is only enabled
 //! where [`init`] is called (iOS).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
 /// The playing song plus the next 8.
 pub const SLOTS: usize = 9;
 const PARALLEL: usize = 2;
+/// First retry delay after a failed download; doubles per failure up to [`MAX_BACKOFF`].
+const BACKOFF: Duration = Duration::from_secs(30);
+const MAX_BACKOFF: Duration = Duration::from_secs(600);
 
 static DIR: OnceLock<PathBuf> = OnceLock::new();
-static STATE: Mutex<State> = Mutex::new(State { wanted: Vec::new(), inflight: Vec::new() });
+static STATE: Mutex<State> = Mutex::new(State { wanted: Vec::new(), inflight: Vec::new(), failed: None });
 
 struct State {
     /// Navidrome song ids, in play order.
     wanted: Vec<String>,
     inflight: Vec<String>,
+    /// Failed downloads: (failures so far, not before). Without this a server that's
+    /// unreachable made the cache retry the same song back to back for as long as music played.
+    failed: Option<HashMap<String, (u32, Instant)>>,
+}
+
+impl State {
+    fn failed(&mut self) -> &mut HashMap<String, (u32, Instant)> {
+        self.failed.get_or_insert_with(HashMap::new)
+    }
+}
+
+/// Delay before retrying after `n` failures.
+fn backoff(n: u32) -> Duration {
+    BACKOFF.saturating_mul(1 << n.saturating_sub(1).min(5)).min(MAX_BACKOFF)
 }
 
 fn safe(id: &str) -> String {
@@ -107,25 +125,67 @@ pub fn kick() {
     }
 }
 
+/// The server is reachable again: retry failed songs right away.
+pub fn retry_failed() {
+    if enabled() {
+        STATE.lock().failed().clear();
+        pump();
+    }
+}
+
 /// Starts downloads for missing wanted songs, nearest first. Songs the player is already
-/// streaming are skipped: the stream's file is adopted when it finishes.
+/// streaming are skipped: the stream's file is adopted when it finishes. Nothing is tried while
+/// offline, and a song that failed waits out its back-off.
 fn pump() {
+    if crate::offline::is_offline() {
+        return;
+    }
+    let now = Instant::now();
     let mut st = STATE.lock();
     while st.inflight.len() < PARALLEL {
+        let failed = st.failed.clone().unwrap_or_default();
         let next = st
             .wanted
             .iter()
-            .find(|id| !st.inflight.contains(id) && cached(id).is_none() && crate::offline::file(id).is_none() && !crate::navidrome::is_streaming(id))
+            .find(|id| {
+                !st.inflight.contains(id)
+                    && failed.get(*id).is_none_or(|(_, at)| *at <= now)
+                    && cached(id).is_none()
+                    && crate::offline::file(id).is_none()
+                    && !crate::navidrome::is_streaming(id)
+            })
             .cloned();
         let Some(id) = next else { break };
         st.inflight.push(id.clone());
         let spawned = std::thread::Builder::new().name("cache".into()).spawn({
             let id = id.clone();
             move || {
-                if let Err(e) = fetch(&id) {
-                    eprintln!("cache {id}: {e:#}");
+                let res = fetch(&id);
+                let retry_in = {
+                    let mut st = STATE.lock();
+                    st.inflight.retain(|i| *i != id);
+                    match &res {
+                        Ok(()) => {
+                            st.failed().remove(&id);
+                            None
+                        }
+                        Err(e) => {
+                            eprintln!("cache {id}: {e:#}");
+                            let f = st.failed().entry(id.clone()).or_insert((0, Instant::now()));
+                            f.0 += 1;
+                            let d = backoff(f.0);
+                            f.1 = Instant::now() + d;
+                            Some(d)
+                        }
+                    }
+                };
+                if let Some(d) = retry_in {
+                    // Come back for it once the back-off is over (and meanwhile try others).
+                    let _ = std::thread::Builder::new().name("cache-retry".into()).spawn(move || {
+                        std::thread::sleep(d);
+                        kick();
+                    });
                 }
-                STATE.lock().inflight.retain(|i| *i != id);
                 pump();
             }
         });
@@ -190,6 +250,14 @@ mod tests {
     fn window_stops_at_end_or_wraps_with_repeat() {
         assert_eq!(window(&items(5), 3, false), vec!["s3", "s4"]);
         assert_eq!(window(&items(5), 3, true), vec!["s3", "s4", "s0", "s1", "s2"]);
+    }
+
+    #[test]
+    fn backoff_grows_and_is_capped() {
+        assert_eq!(backoff(1), Duration::from_secs(30));
+        assert_eq!(backoff(2), Duration::from_secs(60));
+        assert_eq!(backoff(3), Duration::from_secs(120));
+        assert_eq!(backoff(20), MAX_BACKOFF);
     }
 
     #[test]
