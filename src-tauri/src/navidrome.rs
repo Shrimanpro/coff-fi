@@ -458,6 +458,11 @@ struct Progress {
     have: u64,
     done: bool,
     err: Option<String>,
+    /// Bumped whenever a fresh download takes over (after a stall); older download threads
+    /// notice and stop writing.
+    gen: u64,
+    /// Restarts so far; a stream gives up after [`MAX_RESUMES`].
+    resumes: u32,
 }
 
 struct Shared {
@@ -468,9 +473,12 @@ struct Shared {
     cv: Condvar,
 }
 
-/// Songs with a live [`Stream`] (one entry per stream). The queue cache doesn't download these
+/// Songs with a live [`Stream`] (one entry per download). The queue cache doesn't download these
 /// a second time; a finished stream hands its file over instead.
 static STREAMING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Live downloads by song id, so a seek or rebuild of a song that is still downloading reads the
+/// same file instead of starting over from byte 0.
+static LIVE: Mutex<Vec<(String, std::sync::Weak<Shared>)>> = Mutex::new(Vec::new());
 
 pub fn is_streaming(id: &str) -> bool {
     STREAMING.lock().iter().any(|s| s == id)
@@ -484,6 +492,7 @@ impl Drop for Shared {
                 live.swap_remove(i);
             }
         }
+        LIVE.lock().retain(|(_, w)| w.strong_count() > 0);
         // A complete download of an upcoming song moves into the queue cache instead.
         let p = self.progress.get_mut();
         let complete = p.done && p.err.is_none() && self.len.is_none_or(|l| l == p.have);
@@ -533,6 +542,9 @@ pub fn download(id: &str, dest: &std::path::Path, keep_going: impl Fn() -> bool)
 
 /// A seekable media source over an HTTP download: a background thread writes the file to a
 /// temporary file while the decoder reads from it, waiting only when it gets ahead.
+///
+/// Network hiccups (Wi-Fi to cellular, a dead connection) don't end the song: a stalled or
+/// failed download is restarted from where it stopped with an HTTP range request.
 pub struct Stream {
     shared: Arc<Shared>,
     f: File,
@@ -540,64 +552,177 @@ pub struct Stream {
     len: Option<u64>,
 }
 
-const STALL: Duration = Duration::from_secs(30);
+/// No new data for this long counts as a stall; the download is restarted.
+const STALL: Duration = Duration::from_secs(12);
+/// How many times one stream restarts its download before giving up.
+const MAX_RESUMES: u32 = 6;
+
+/// Requests the song, from byte `from` on. Returns the response and how many leading bytes to
+/// skip (when the server ignored the range and sent the whole file).
+fn request(id: &str, from: u64) -> Result<(reqwest::blocking::Response, u64)> {
+    let s = server()?;
+    let mut req = stream_client().get(format!("{}/rest/stream", base(&s))).query(&auth(&s)).query(&[("id", id), ("format", "raw")]);
+    if from > 0 {
+        req = req.header(reqwest::header::RANGE, format!("bytes={from}-"));
+    }
+    let res = req.send().context("Can't reach the Navidrome server")?.error_for_status()?;
+    if res.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|c| c.contains("json") || c.contains("xml")) {
+        bail!("Navidrome refused to stream this song");
+    }
+    let skip = if from > 0 && res.status() != reqwest::StatusCode::PARTIAL_CONTENT { from } else { 0 };
+    Ok((res, skip))
+}
+
+/// Copies `res` into the stream's file from byte `at` on, as download generation `gen`.
+fn fetch(weak: std::sync::Weak<Shared>, mut res: reqwest::blocking::Response, mut skip: u64, at: u64, gen: u64) {
+    let Some(sh) = weak.upgrade() else { return };
+    let w = std::fs::OpenOptions::new().write(true).open(&sh.file).and_then(|mut w| w.seek(SeekFrom::Start(at)).map(|_| w));
+    drop(sh);
+    let mut w = match w {
+        Ok(w) => w,
+        Err(e) => return fail(&weak, gen, e.to_string()),
+    };
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let r = res.read(&mut buf);
+        // Stop downloading once the player has dropped the stream.
+        let Some(sh) = weak.upgrade() else { return };
+        let mut p = sh.progress.lock();
+        if p.gen != gen {
+            return; // a newer download took over
+        }
+        match r {
+            // The connection closed before the whole file arrived: pick up where it stopped.
+            Ok(0) if sh.len.is_some_and(|l| p.have < l) => {
+                drop(p);
+                drop(sh);
+                return resume(&weak, gen, "download ended early".into());
+            }
+            Ok(0) => p.done = true,
+            Ok(mut n) => {
+                let mut data = &buf[..n];
+                if skip > 0 {
+                    let k = (skip as usize).min(n);
+                    skip -= k as u64;
+                    data = &data[k..];
+                    n -= k;
+                }
+                if let Err(e) = w.write_all(data) {
+                    p.err = Some(e.to_string());
+                    p.done = true;
+                } else {
+                    p.have += n as u64;
+                }
+            }
+            Err(e) => {
+                drop(p);
+                drop(sh);
+                return resume(&weak, gen, e.to_string());
+            }
+        }
+        let done = p.done;
+        drop(p);
+        sh.cv.notify_all();
+        if done {
+            return;
+        }
+    }
+}
+
+fn fail(weak: &std::sync::Weak<Shared>, gen: u64, err: String) {
+    let Some(sh) = weak.upgrade() else { return };
+    let mut p = sh.progress.lock();
+    if p.gen == gen {
+        p.err = Some(err);
+        p.done = true;
+    }
+    drop(p);
+    sh.cv.notify_all();
+}
+
+/// Restarts the download from what's already on disk (after an error or a stall). Takes over as
+/// a new generation, so a download that's merely slow stops writing once this one starts.
+fn resume(weak: &std::sync::Weak<Shared>, gen: u64, err: String) {
+    let Some(sh) = weak.upgrade() else { return };
+    let (from, next, attempt) = {
+        let mut p = sh.progress.lock();
+        if p.gen != gen || p.done {
+            return;
+        }
+        if p.resumes >= MAX_RESUMES {
+            drop(p);
+            return fail(weak, gen, err);
+        }
+        p.resumes += 1;
+        p.gen += 1;
+        (p.have, p.gen, p.resumes)
+    };
+    let id = sh.id.clone();
+    drop(sh);
+    let w = weak.clone();
+    let spawned = std::thread::Builder::new().name("stream".into()).spawn(move || {
+        // Back off a little: the network is usually switching over.
+        std::thread::sleep(Duration::from_millis(500 * (1 << attempt.min(4))));
+        if w.strong_count() == 0 {
+            return;
+        }
+        match request(&id, from) {
+            Ok((res, skip)) => fetch(w, res, skip, from, next),
+            Err(e) => resume(&w, next, format!("{e:#}")),
+        }
+    });
+    if spawned.is_err() {
+        fail(weak, next, err);
+    }
+}
 
 impl Stream {
     pub fn open(path: &str) -> Result<Self> {
         let id = song_id(path).ok_or_else(|| anyhow!("not a Navidrome track"))?;
-        let s = server()?;
-        let mut res = stream_client()
-            .get(format!("{}/rest/stream", base(&s)))
-            .query(&auth(&s))
-            .query(&[("id", id), ("format", "raw")])
-            .send()
-            .context("Can't reach the Navidrome server")?
-            .error_for_status()?;
-        if res.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|c| c.contains("json") || c.contains("xml")) {
-            bail!("Navidrome refused to stream this song");
+        // Already downloading (a seek, or a rebuild after a settings change): read along.
+        let live = LIVE.lock().iter().filter(|(i, _)| i == id).find_map(|(_, w)| w.upgrade());
+        if let Some(shared) = live.filter(|s| s.progress.lock().err.is_none()) {
+            let f = File::open(&shared.file)?;
+            let len = shared.len;
+            return Ok(Self { shared, f, pos: 0, len });
         }
+        let (res, _) = request(id, 0)?;
         let len = res.content_length();
         static N: AtomicU64 = AtomicU64::new(0);
         let dir = STREAM_DIR.get().cloned().unwrap_or_else(std::env::temp_dir);
         let file = dir.join(format!("{}-{}.part", id.replace(|c: char| !c.is_ascii_alphanumeric(), "_"), N.fetch_add(1, Ordering::Relaxed)));
-        let mut w = File::create(&file)?;
+        File::create(&file)?;
         let f = File::open(&file)?;
         STREAMING.lock().push(id.to_string());
-        let shared = Arc::new(Shared { id: id.to_string(), file, len, progress: Mutex::new(Progress { have: 0, done: false, err: None }), cv: Condvar::new() });
+        let shared = Arc::new(Shared {
+            id: id.to_string(),
+            file,
+            len,
+            progress: Mutex::new(Progress { have: 0, done: false, err: None, gen: 0, resumes: 0 }),
+            cv: Condvar::new(),
+        });
+        LIVE.lock().push((id.to_string(), Arc::downgrade(&shared)));
         let weak = Arc::downgrade(&shared);
-        std::thread::Builder::new().name("stream".into()).spawn(move || {
-            let mut buf = vec![0u8; 64 * 1024];
-            loop {
-                // Stop downloading once the player has dropped the stream.
-                let Some(sh) = weak.upgrade() else { return };
-                let r = res.read(&mut buf).map_err(|e| e.to_string()).and_then(|n| w.write_all(&buf[..n]).map(|_| n).map_err(|e| e.to_string()));
-                let mut p = sh.progress.lock();
-                match r {
-                    Ok(0) => p.done = true,
-                    Ok(n) => p.have += n as u64,
-                    Err(e) => {
-                        p.err = Some(e);
-                        p.done = true;
-                    }
-                }
-                let done = p.done;
-                drop(p);
-                sh.cv.notify_all();
-                if done {
-                    return;
-                }
-            }
-        })?;
+        std::thread::Builder::new().name("stream".into()).spawn(move || fetch(weak, res, 0, 0, 0))?;
         Ok(Self { shared, f, pos: 0, len })
     }
 
     /// Blocks until `want` bytes are downloaded (or the download ends). Returns bytes available.
+    /// A download that stops making progress is restarted; only repeated failures end the song.
     fn wait_for(&self, want: u64) -> std::io::Result<u64> {
         let mut p = self.shared.progress.lock();
+        let mut last = (p.have, p.gen);
         while p.have < want && !p.done {
-            if self.shared.cv.wait_for(&mut p, STALL).timed_out() {
-                return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "Navidrome stream stalled"));
+            if self.shared.cv.wait_for(&mut p, STALL).timed_out() && (p.have, p.gen) == last && !p.done {
+                if p.resumes >= MAX_RESUMES {
+                    return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "Navidrome stream stalled"));
+                }
+                let gen = p.gen;
+                drop(p);
+                resume(&Arc::downgrade(&self.shared), gen, "stalled".into());
+                p = self.shared.progress.lock();
             }
+            last = (p.have, p.gen);
         }
         if p.have < want {
             if let Some(e) = &p.err {
