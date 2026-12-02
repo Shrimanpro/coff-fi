@@ -631,7 +631,7 @@ fn update_cache(st: &AppState) {
         return;
     }
     if !st.remote() {
-        cache::update(Vec::new());
+        cache::update(Vec::new(), Vec::new());
         return;
     }
     let q = st.player.queue.lock().clone();
@@ -645,7 +645,14 @@ fn update_cache(st: &AppState) {
         .map(|id| (*id, tracks.iter().find(|t| t.id == *id).and_then(|t| navidrome::song_id(&t.path)).map(String::from)))
         .collect();
     let ids = cache::window(&items, 0, false);
-    cache::update(ids);
+    // The songs just played stay too (only if already cached), for Previous and reshuffles.
+    let before: Vec<i64> = (1..=cache::KEEP_PLAYED.min(q.pos)).map(|k| q.items[q.pos - k]).collect();
+    let played = db::tracks_by_ids(&st.db.lock(), &before)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|t| navidrome::song_id(&t.path).map(String::from))
+        .collect();
+    cache::update(ids, played);
 }
 
 /// Moves the current queue into history before it gets replaced.

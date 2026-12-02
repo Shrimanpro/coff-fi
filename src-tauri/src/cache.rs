@@ -15,17 +15,22 @@ use parking_lot::Mutex;
 
 /// The playing song plus the next 8.
 pub const SLOTS: usize = 9;
+/// Songs just played that stay cached too (not downloaded, just not deleted), so going back
+/// or reshuffling doesn't download them again.
+pub const KEEP_PLAYED: usize = 2;
 const PARALLEL: usize = 2;
 /// First retry delay after a failed download; doubles per failure up to [`MAX_BACKOFF`].
 const BACKOFF: Duration = Duration::from_secs(30);
 const MAX_BACKOFF: Duration = Duration::from_secs(600);
 
 static DIR: OnceLock<PathBuf> = OnceLock::new();
-static STATE: Mutex<State> = Mutex::new(State { wanted: Vec::new(), inflight: Vec::new(), failed: None });
+static STATE: Mutex<State> = Mutex::new(State { wanted: Vec::new(), kept: Vec::new(), inflight: Vec::new(), failed: None });
 
 struct State {
     /// Navidrome song ids, in play order.
     wanted: Vec<String>,
+    /// Recently played: kept on disk if already there, never fetched.
+    kept: Vec<String>,
     inflight: Vec<String>,
     /// Failed downloads: (failures so far, not before). Without this a server that's
     /// unreachable made the cache retry the same song back to back for as long as music played.
@@ -94,16 +99,18 @@ pub fn adopt(id: &str, file: &Path) -> bool {
     std::fs::rename(file, &dest).is_ok()
 }
 
-/// Sets the songs that should be cached (play order, already limited to [`SLOTS`]).
-pub fn update(ids: Vec<String>) {
+/// Sets the songs that should be cached (play order, already limited to [`SLOTS`]), plus
+/// recently played ones to keep if they're already cached.
+pub fn update(ids: Vec<String>, played: Vec<String>) {
     let Some(dir) = DIR.get() else { return };
-    let keep: HashSet<String> = ids.iter().map(|i| safe(i)).collect();
+    let keep: HashSet<String> = ids.iter().chain(&played).map(|i| safe(i)).collect();
     {
         let mut st = STATE.lock();
-        if st.wanted == ids {
+        if st.wanted == ids && st.kept == played {
             return;
         }
         st.wanted = ids;
+        st.kept = played;
     }
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
