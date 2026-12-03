@@ -936,6 +936,12 @@ fn set_background(app: &AppHandle, on: bool) {
     }
 }
 
+/// The Spotify CDN URL behind a Spotify song's cover hash.
+fn spotify_cover_url(st: &AppState, hash: &str) -> Option<String> {
+    let path: String = st.db.lock().query_row("SELECT path FROM covers WHERE hash = ?1", [hash], |r| r.get(0)).ok()?;
+    path.strip_prefix(spotify::COVER_PREFIX).map(str::to_string)
+}
+
 fn on_player_event(app: &AppHandle, e: Event) {
     let st = app.state::<AppState>();
     match e {
@@ -978,13 +984,23 @@ fn on_player_event(app: &AppHandle, e: Event) {
             let integ = st.integrations.clone();
             match track {
                 Some(t) => {
-                    // Generating the cover thumbnail may take a moment; keep it off the player thread.
-                    std::thread::spawn(move || {
-                        let cover = t.cover.as_ref().and_then(|h| {
-                            PROTO_CONN.with(|c| with_proto_conn(c, |conn, thumbs| covers::thumb(conn, thumbs, h, 640))).ok()
+                    // The track goes out now, in order with the play/pause state; the cover
+                    // follows once its thumbnail is made (kept off the player thread).
+                    let np = NowPlaying { id: t.id, title: t.title, artist: t.artist, album: t.album, duration: t.duration, cover: None };
+                    // Spotify songs come with their own cover URL: Discord gets it right away
+                    // instead of after a catalogue search.
+                    if t.path.starts_with(spotify::PREFIX) {
+                        if let Some(url) = t.cover.as_deref().and_then(|h| spotify_cover_url(&st, h)) {
+                            integ.send(Msg::Art(integrations::art_key(&np), Some(url)));
+                        }
+                    }
+                    integ.send(Msg::Track(Some(np)));
+                    if let Some(h) = t.cover {
+                        std::thread::spawn(move || {
+                            let cover = PROTO_CONN.with(|c| with_proto_conn(c, |conn, thumbs| covers::thumb(conn, thumbs, &h, 640))).ok();
+                            integ.send(Msg::Cover(t.id, cover));
                         });
-                        integ.send(Msg::Track(Some(NowPlaying { title: t.title, artist: t.artist, album: t.album, duration: t.duration, cover })));
-                    });
+                    }
                 }
                 None => integ.send(Msg::Track(None)),
             }
