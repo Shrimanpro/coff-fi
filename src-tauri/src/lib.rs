@@ -232,16 +232,23 @@ async fn remote_call(cmd: String, args: Option<serde_json::Value>) -> Res<serde_
     remote::client::call(&cmd, args.unwrap_or(serde_json::Value::Null)).await
 }
 
-/// Volume changes arrive at slider speed, so they skip the full settings round-trip.
+/// Volume changes arrive at slider speed, so they skip the full settings round-trip, and are
+/// written to disk once the slider has settled rather than on every step.
 #[tauri::command]
-fn set_volume(st: State<AppState>, volume: f32) -> Res<()> {
+fn set_volume(app: AppHandle, st: State<AppState>, volume: f32) -> Res<()> {
+    static SAVE_PENDING: AtomicBool = AtomicBool::new(false);
     st.player.send(Cmd::Volume(volume));
-    let s = {
-        let mut s = st.settings.write();
-        s.volume = volume.clamp(0.0, 1.0);
-        s.clone()
-    };
-    save_settings(&st.cfg_db.lock(), &s)
+    st.settings.write().volume = volume.clamp(0.0, 1.0);
+    if !SAVE_PENDING.swap(true, Ordering::AcqRel) {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            SAVE_PENDING.store(false, Ordering::Release);
+            let st = app.state::<AppState>();
+            let s = st.settings.read().clone();
+            let _ = save_settings(&st.cfg_db.lock(), &s);
+        });
+    }
+    Ok(())
 }
 
 /// Where playback was, so a relaunch (after iOS ended the app in the background) picks the

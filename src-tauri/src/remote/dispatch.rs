@@ -54,7 +54,7 @@ pub async fn call(app: &AppHandle, cmd: &str, a: Value) -> Result<Value, String>
         "player_cmd" => ok(crate::player_cmd(st(), arg(&a, "cmd")?, arg(&a, "value")?)),
         "get_status" => ok(Ok(crate::get_status(st()))),
         "set_volume" => {
-            crate::set_volume(st(), arg(&a, "volume")?)?;
+            crate::set_volume(app.clone(), st(), arg(&a, "volume")?)?;
             // Keep our own volume slider honest.
             let _ = app.emit("settings://changed", ());
             crate::mode_changed(app);
