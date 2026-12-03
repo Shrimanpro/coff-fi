@@ -305,7 +305,10 @@
     status: () => ({ loggedIn: !!(platform && platform.username) }),
     adblock: (opts) => {
       if (!window.__coffiAdblock) throw new Error("adblock.js isn't loaded");
-      return window.__coffiAdblock.start(platform, resolve, send, opts);
+      const r = window.__coffiAdblock.start(platform, resolve, send, opts);
+      // An ad already playing when blocking starts is silenced right away.
+      if (lastAd) window.__coffiAdblock.onAd(true);
+      return r;
     },
   };
 

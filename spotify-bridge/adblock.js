@@ -11,11 +11,20 @@
 // in the web bundle but are dead there: their transport calls `window.executeEsperantoCall`,
 // which only the desktop client provides.
 //
+// Verified against the web bundle: the Spicetify ad blockers' levers (AdManagers, slots, product
+// state overrides, esperanto) are all dead on the web — the ad managers are only wired up when
+// `isDesktop`, and ProductStateAPI on the web is GraphQL-backed (its setValues changes the real
+// account: never call it). Audio ads come only from the server, as states in the JSON
+// track-playback state machine (PUT .../track-playback/v1/devices/{id}/state over fetch/XHR, and
+// `replace_state` commands over the dealer websocket, as text or Blob frames). Ads are
+// `spotify:ad:` *and* `spotify:interruption:` items, played as MP3 through a media element
+// that Spotify may recreate between tracks (copying `muted`, but not `volume`, from the old one).
+//
 // So, in order:
 //   1. every state machine arriving over XHR, fetch or the dealer websocket is rewritten so its
 //      transitions jump over ad states (states are kept, so indices stay valid),
-//   2. if an ad still plays anyway, the bridge reports it and every media element is muted
-//      until it's over,
+//   2. if an ad still plays anyway, the bridge reports it and every media element is silenced
+//      (volume 0, not `muted`, which would leak into the next song's element) until it's over,
 //   3. remote-config flags hide the upgrade button and in-app messages,
 //   4. CSS hides leftover ad / upsell UI (only visible when the window is shown).
 // Every step fails on its own and only logs; a Spotify update breaks the step it touches, never
@@ -58,15 +67,29 @@
 
   const TRANSITIONS = ["advance", "skip_next", "skip_prev", "show_next", "show_prev"];
 
+  const AD_URI = /^spotify:(ad|interruption):/;
+  const AD_MANIFEST = ["file_urls_mp3", "file_ids_mp3", "manifest_urls_audio_ad", "manifest_urls_video_ad"];
+
+  /** Whether a state-machine track (with its state) is an ad. Exported for the tests. */
+  function isAdTrack(tr, st) {
+    if (!tr) return false;
+    const type = tr.content_type;
+    if (type === "AD") return true;
+    const uri = String((tr.metadata && tr.metadata.uri) || tr.uri || "");
+    if (AD_URI.test(uri)) return true;
+    if (type === "TRACK" || type === "EPISODE") return false;
+    const m = tr.manifest;
+    if (m && AD_MANIFEST.some((k) => m[k] != null)) return true;
+    return !!(st && st.ad_break_context);
+  }
+
   /** Rewrites one state machine in place so nothing leads into an ad. Returns ad states skipped. */
   function stripStateMachine(sm, refs) {
     if (!sm || !Array.isArray(sm.states) || !Array.isArray(sm.tracks)) return 0;
     const isAd = (i) => {
       const st = sm.states[i];
       if (!st) return false;
-      const tr = sm.tracks[st.track];
-      const type = tr && tr.content_type;
-      return type === "AD" || (!!st.ad_break_context && type !== "TRACK" && type !== "EPISODE");
+      return isAdTrack(sm.tracks[st.track], st);
     };
     const ads = sm.states.map((_, i) => isAd(i));
     const count = ads.filter(Boolean).length;
@@ -108,7 +131,7 @@
 
   /** Finds every `{state_machine, state_ref…}` object inside a parsed message and rewrites it. */
   function stripAll(obj, depth = 0) {
-    if (!obj || typeof obj !== "object" || depth > 6) return 0;
+    if (!obj || typeof obj !== "object" || depth > 10) return 0;
     let n = 0;
     if (obj.state_machine && typeof obj.state_machine === "object") {
       n += stripStateMachine(obj.state_machine, [obj.state_ref, obj.updated_state_ref]);
@@ -146,11 +169,27 @@
       n = stripAll(obj);
       if (Array.isArray(obj.payloads)) {
         obj.payloads = obj.payloads.map((p) => {
-          if (typeof p !== "string" || p.indexOf("state_machine") < 0) return p;
-          const q = JSON.parse(p);
+          // Objects were already handled by stripAll above; JSON strings are parsed here, and
+          // base64-encoded JSON (PubSub-style payloads) is decoded first.
+          if (typeof p !== "string") return p;
+          let text = p;
+          let b64 = false;
+          if (p.indexOf("state_machine") < 0) {
+            if (!/^[A-Za-z0-9+/=\s]{64,}$/.test(p)) return p;
+            try {
+              text = atob(p);
+            } catch (e) {
+              return p;
+            }
+            if (text.indexOf("state_machine") < 0) return p;
+            b64 = true;
+          }
+          const q = JSON.parse(text);
           const m = stripAll(q);
           n += m;
-          return m ? JSON.stringify(q) : p;
+          if (!m) return p;
+          const out = JSON.stringify(q);
+          return b64 ? btoa(out) : out;
         });
       }
     } catch (e) {
@@ -168,11 +207,16 @@
     const textDesc = Object.getOwnPropertyDescriptor(P, "responseText");
     P.open = function (method, url) {
       try {
+        // A reused request object must not keep the previous request's (cached) getters.
+        if (Object.prototype.hasOwnProperty.call(this, "response")) delete this.response;
+        if (Object.prototype.hasOwnProperty.call(this, "responseText")) delete this.responseText;
         if (STATE_URL.test(String(url))) {
           let done = false;
           let cached;
           const fix = (xhr) => {
             if (done) return cached;
+            // Not blocking (yet): pass through without remembering, so a later read still can.
+            if (!active) return respDesc.get.call(xhr);
             const type = xhr.responseType;
             let raw;
             if (type === "json") {
@@ -218,7 +262,7 @@
       const p = realFetch.apply(this, arguments);
       let url = "";
       try {
-        url = typeof input === "string" ? input : (input && input.url) || "";
+        url = typeof input === "string" ? input : input instanceof URL ? input.href : (input && input.url) || "";
       } catch (e) {}
       if (!active || !STATE_URL.test(url)) return p;
       return p.then(async (res) => {
@@ -247,10 +291,42 @@
       if (data === ev.data) return ev;
       return new MessageEvent("message", { data, origin: ev.origin, lastEventId: ev.lastEventId, ports: ev.ports });
     };
+    // Binary (Blob) frames have to be read asynchronously. Each listener keeps a chain, so once a
+    // Blob is pending every later frame waits behind it and the order never changes.
+    const handlerFor = (call) => {
+      let chain = null;
+      return function (ev) {
+        const self = this;
+        const blob = active && typeof Blob !== "undefined" && ev.data instanceof Blob;
+        if (!blob && !chain) return call(self, fixEvent(ev));
+        const step = () => {
+          if (!blob) return call(self, fixEvent(ev));
+          return ev.data
+            .text()
+            .then((text) => {
+              if (text.indexOf("state_machine") < 0) return call(self, ev);
+              const data = rewriteText(text, "websocket-blob");
+              if (data === text) return call(self, ev);
+              return call(self, new MessageEvent("message", { data, origin: ev.origin, lastEventId: ev.lastEventId, ports: ev.ports }));
+            })
+            .catch(() => call(self, ev));
+        };
+        const run = (chain || Promise.resolve()).then(step, step);
+        chain = run;
+        run.finally(() => {
+          if (chain === run) chain = null;
+        });
+      };
+    };
     const wrapped = new WeakMap();
     const wrap = (fn) => {
-      if (typeof fn !== "function") return fn;
-      if (!wrapped.has(fn)) wrapped.set(fn, function (ev) { return fn.call(this, fixEvent(ev)); });
+      if (!fn || (typeof fn !== "function" && typeof fn.handleEvent !== "function")) return fn;
+      if (!wrapped.has(fn)) {
+        wrapped.set(
+          fn,
+          handlerFor((self, ev) => (typeof fn === "function" ? fn.call(self, ev) : fn.handleEvent(ev)))
+        );
+      }
       return wrapped.get(fn);
     };
     const add = WS.addEventListener;
@@ -280,12 +356,51 @@
 
   // ---------- 2. mute fallback ----------
 
+  // Silenced through `volume`, never `muted`: Spotify copies `muted` from the ad's element into
+  // the next song's new element, which then played silently (the "silent gap").
+  //
+  // Silence alone still leaves the ad's full length as a gap (the server sends ad-only state
+  // machines, with no song to redirect to, once it notices the skipped break). So the ad is
+  // also run to its end: seeked to its last moment, or played at the fastest rate WebKit allows
+  // when its length isn't known yet. The player then moves on by itself, as after any ad.
   const media = new Set();
-  const mutedByUs = new Set();
+  const silenced = new Map(); // element -> volume before the ad
+  let inAd = false;
+  const fastForward = (el) => {
+    try {
+      if (el.paused) return;
+      if (isFinite(el.duration) && el.duration > 1) {
+        if (el.currentTime < el.duration - 0.5) {
+          el.currentTime = el.duration - 0.3;
+          stats.forwarded = (stats.forwarded || 0) + 1;
+          log("adblock", { forwarded_ad: Math.round(el.duration) });
+        }
+      } else {
+        el.playbackRate = 16;
+        // Length known later: jump then.
+        el.addEventListener("durationchange", () => inAd && fastForward(el), { once: true });
+      }
+    } catch (e) {
+      warn("fast-forward", e);
+    }
+  };
+  const silence = (el) => {
+    if (silenced.has(el)) return;
+    try {
+      silenced.set(el, el.volume);
+      el.volume = 0;
+    } catch (e) {}
+  };
   try {
     const play = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () {
       media.add(this);
+      // An element that starts during an ad is the ad.
+      if (active && inAd) {
+        silence(this);
+        const el = this;
+        el.addEventListener("playing", () => inAd && fastForward(el), { once: true });
+      }
       return play.apply(this, arguments);
     };
   } catch (e) {
@@ -294,20 +409,24 @@
 
   /** Called by the bridge whenever its ad detection flips. */
   function onAd(ad) {
-    if (!active) return;
+    if (!active || ad === inAd) return;
+    inAd = ad;
     if (ad) {
       document.querySelectorAll("audio, video").forEach((el) => media.add(el));
-      for (const el of media) {
-        if (!el.muted) {
-          el.muted = true;
-          mutedByUs.add(el);
-        }
-      }
+      for (const el of media) silence(el);
+      for (const el of media) fastForward(el);
       stats.muted++;
       log("adblock", { muted_ad: true });
     } else {
-      for (const el of mutedByUs) el.muted = false;
-      mutedByUs.clear();
+      for (const [el, v] of silenced) {
+        try {
+          if (el.playbackRate !== 1) el.playbackRate = 1;
+          if (el.volume === 0) el.volume = v;
+          // Undo a `muted` that an earlier version (or Spotify's copy) left behind.
+          if (el.muted) el.muted = false;
+        } catch (e) {}
+      }
+      silenced.clear();
     }
   }
 
@@ -368,5 +487,5 @@
     return report;
   }
 
-  window.__coffiAdblock = { start, onAd, stats };
+  window.__coffiAdblock = { start, onAd, stats, isAdTrack };
 })();
