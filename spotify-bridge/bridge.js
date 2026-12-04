@@ -19,6 +19,38 @@
     }
   };
 
+  // ---------- media keys ----------
+  //
+  // The web player plays the audio, so macOS (and iOS) send media keys and Now Playing commands to
+  // it rather than to coff-fi. Its own Media Session handlers would act on Spotify's queue ("next"
+  // jumps to a Spotify song coff-fi never asked for, which looks like Listen Along). Every handler
+  // forwards to coff-fi instead, and the page can't install its own.
+  (function hookMediaSession() {
+    const ms = navigator.mediaSession;
+    if (!ms || typeof ms.setActionHandler !== "function") return;
+    const own = ms.setActionHandler.bind(ms);
+    const FORWARD = { play: "play", pause: "pause", stop: "pause", nexttrack: "next", previoustrack: "prev", seekto: "seek" };
+    for (const [action, op] of Object.entries(FORWARD)) {
+      try {
+        own(action, (d) => send("media", { op, position: d && typeof d.seekTime === "number" ? d.seekTime : null }));
+      } catch (e) {
+        /* action not supported here */
+      }
+    }
+    for (const action of ["seekbackward", "seekforward", "skipad"]) {
+      try {
+        own(action, null);
+      } catch (e) {}
+    }
+    const noop = () => {};
+    for (const target of [ms, window.MediaSession && window.MediaSession.prototype]) {
+      if (!target) continue;
+      try {
+        Object.defineProperty(target, "setActionHandler", { configurable: true, writable: true, value: noop });
+      } catch (e) {}
+    }
+  })();
+
   // Persisted GraphQL queries. Hashes rotate when Spotify ships; they're re-read from the loaded
   // bundle at startup and these are only the fallback.
   const QUERIES = {

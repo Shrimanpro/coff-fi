@@ -269,6 +269,22 @@ pub fn spotify_event(app: AppHandle, payload: Value) {
         "error" => eprintln!("[spotify] bridge: {data}"),
         "adblock" => eprintln!("[spotify] adblock: {data}"),
         "timing" => eprintln!("[spotify] playback started: {data}"),
+        // A media key or Now Playing command that the system sent to the web player.
+        "media" => {
+            use crate::integrations::Control;
+            let c = match data.get("op").and_then(Value::as_str) {
+                Some("play") => Control::Play,
+                Some("pause") => Control::Pause,
+                Some("next") => Control::Next,
+                Some("prev") => Control::Prev,
+                Some("seek") => match data.get("position").and_then(Value::as_f64) {
+                    Some(p) => Control::SeekTo(p),
+                    None => return,
+                },
+                _ => return,
+            };
+            crate::on_control(&app, c);
+        }
         #[cfg(debug_assertions)]
         "repl" => eprintln!("[spotify] {payload}"),
         _ => {}
