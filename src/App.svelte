@@ -13,7 +13,7 @@
   import TopBar from "./components/TopBar.svelte";
   import TreeSidebar from "./components/TreeSidebar.svelte";
   import { api } from "./lib/ipc";
-  import { goBack, init, player, position, toast, ui } from "./lib/state.svelte";
+  import { goBack, init, player, position, spBack, toast, ui } from "./lib/state.svelte";
   import CollectionView from "./views/CollectionView.svelte";
   import Directory from "./views/Directory.svelte";
   import Home from "./views/Home.svelte";
@@ -72,7 +72,7 @@
     // Back: Cmd+[ on macOS, Alt+Left elsewhere (the usual browser shortcuts).
     if (!ui.fullscreen && !ui.settingsOpen && !ui.info && ((e.metaKey && e.key === "[") || (e.altKey && e.key === "ArrowLeft"))) {
       e.preventDefault();
-      goBack();
+      if (!(ui.spotify && spBack())) goBack();
       return;
     }
     if (e.code === "Space") {
@@ -83,6 +83,7 @@
     else if (ui.fullscreen && e.key === "ArrowRight") api.cmd("seek", position() + 5);
     else if (ui.fullscreen && e.key === "ArrowLeft") api.cmd("seek", Math.max(0, position() - 5));
     else if (mod && e.key === ",") ui.settingsOpen = true;
+    else if (e.key === "Escape" && !ui.fullscreen && !ui.settingsOpen && !ui.info && !ui.menu && ui.spotify && ui.spStack.length) spBack();
     else if (e.key === "Escape" && !ui.fullscreen && !ui.settingsOpen && !ui.info && !ui.menu && ui.spotify && ui.spPlaylist) ui.spPlaylist = null;
     else if (e.key === "Escape" && !ui.fullscreen && !ui.settingsOpen && !ui.info && !ui.menu && ui.collection) ui.collection = null;
   }
@@ -95,6 +96,7 @@
     ui.spotify;
     ui.spTab;
     ui.spPlaylist;
+    ui.spStack;
     if (scroller) scroller.scrollTop = 0;
   });
 </script>

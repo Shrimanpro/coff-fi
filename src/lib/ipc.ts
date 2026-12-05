@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { remote, remoteApi } from "./remote.svelte";
-import type { Collection, FileInfo, FolderView, Home, Lyrics, Navidrome, PlayMode, QueueView, Repeat, SavedQueue, SearchResults, Settings, SleepState, SpPage, SpPlaylist, SpStatus, SpTrack, Status, Tags, Tile, Track } from "./types";
+import type { Collection, FileInfo, FolderView, Home, Lyrics, Navidrome, PlayMode, QueueView, Repeat, SavedQueue, SearchResults, Settings, SleepState, SpAlbumPage, SpArtistPage, SpPage, SpPlaylist, SpSearch, SpStatus, SpTrack, Status, Tags, Tile, Track } from "./types";
 
 /** Commands that run on the controlled device while controlling one (see remote/dispatch.rs). */
 const FORWARDED = new Set([
@@ -79,6 +79,9 @@ export const api = {
   spotifyShow: () => tauriInvoke<void>("spotify_show"),
   spotifyReset: () => tauriInvoke<void>("spotify_reset"),
   spotifySearch: (query: string, limit = 20) => tauriInvoke<SpTrack[]>("spotify_search", { query, limit }),
+  spotifySearchAll: (query: string, limit = 10) => tauriInvoke<SpSearch>("spotify_search_all", { query, limit }),
+  spotifyAlbum: (uri: string) => tauriInvoke<SpAlbumPage>("spotify_album", { uri }),
+  spotifyArtist: (uri: string) => tauriInvoke<SpArtistPage>("spotify_artist", { uri }),
   spotifyLiked: (offset: number, limit: number) => tauriInvoke<SpPage>("spotify_liked", { offset, limit }),
   spotifyPlaylists: () => tauriInvoke<SpPlaylist[]>("spotify_playlists"),
   spotifyPlaylist: (uri: string, offset: number, limit: number) => tauriInvoke<SpPage>("spotify_playlist", { uri, offset, limit }),

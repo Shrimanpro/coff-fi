@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { api, isSpotify } from "./ipc";
 import { remote, remoteApi } from "./remote.svelte";
-import type { Device, PlayMode, QueueView, Settings, SleepState, SpStatus, SpTrack, Status, Tile, TileKind, Track } from "./types";
+import type { Device, PlayMode, QueueView, Settings, SleepState, SpAlbum, SpArtist, SpRef, SpStatus, SpTrack, Status, Tile, TileKind, Track } from "./types";
 
 export interface MenuItem {
   label: string;
@@ -31,6 +31,8 @@ export const ui = $state({
   spTab: "liked" as "liked" | "playlists",
   /** The open Spotify playlist. */
   spPlaylist: null as { uri: string; name: string; image: string | null } | null,
+  /** Album / artist pages opened on top of the Spotify view (last one shown; Back pops it). */
+  spStack: [] as SpRef[],
   leftPinned: false,
   theme: (document.documentElement.dataset.theme as "dark" | "light") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"),
   scanning: false,
@@ -327,6 +329,7 @@ export async function setView(v: "local" | "navidrome" | "spotify") {
   if (ui.spotify !== spotify) {
     ui.spotify = spotify;
     ui.collection = null;
+    ui.spStack = [];
     clearHistory();
     try {
       localStorage.setItem("view", spotify ? "spotify" : "library");
@@ -377,9 +380,64 @@ export function spAsTrack(t: SpTrack, i: number): Track {
 }
 
 export function spotifyMenu(e: MouseEvent, t: SpTrack) {
-  openMenu(e, [
+  const items: MenuItem[] = [
     { label: "Play next", action: () => spotifyEnqueue([t], true) },
     { label: "Add to queue", action: () => spotifyEnqueue([t], false) },
+  ];
+  if (t.album_uri) {
+    const uri = t.album_uri;
+    items.push({ label: "Go to album", action: () => spOpen({ kind: "album", uri, name: t.album, image: t.art }) });
+  }
+  openMenu(e, items);
+}
+
+/** Opens a Spotify album or artist page (switching to the Spotify view if needed). */
+export function spOpen(r: SpRef) {
+  if (!ui.spotify) setView("spotify");
+  const top = ui.spStack.at(-1);
+  if (top?.uri === r.uri) return;
+  ui.spStack = [...ui.spStack, r];
+}
+
+/** Closes the open Spotify album or artist page. False if none is open. */
+export function spBack(): boolean {
+  if (!ui.spStack.length) return false;
+  ui.spStack = ui.spStack.slice(0, -1);
+  return true;
+}
+
+export const spAlbumRef = (a: SpAlbum): SpRef => ({ kind: "album", uri: a.uri, name: a.name, image: a.image });
+export const spArtistRef = (a: SpArtist): SpRef => ({ kind: "artist", uri: a.uri, name: a.name, image: a.image });
+
+/** Songs of a Spotify album, or an artist's top songs. */
+export async function spRefTracks(r: SpRef): Promise<SpTrack[]> {
+  return r.kind === "album" ? (await api.spotifyAlbum(r.uri)).tracks : (await api.spotifyArtist(r.uri)).tracks;
+}
+
+/** Plays a Spotify album, or an artist's top songs. */
+export async function spPlayRef(r: SpRef) {
+  try {
+    spotifyPlay(await spRefTracks(r), 0, r.name);
+  } catch (e) {
+    toast(String(e));
+  }
+}
+
+/** Context menu of a Spotify album or artist. */
+export function spRefMenu(e: MouseEvent, r: SpRef) {
+  const add = (next: boolean) => async () => {
+    try {
+      spotifyEnqueue(await spRefTracks(r), next);
+    } catch (err) {
+      toast(String(err));
+    }
+  };
+  const what = r.kind === "album" ? "album" : "top songs";
+  openMenu(e, [
+    { label: r.kind === "album" ? "Play album" : "Play top songs", action: () => spPlayRef(r) },
+    { label: `Play ${what} next`, action: add(true) },
+    { label: `Add ${what} to queue`, action: add(false) },
+    { label: r.kind === "album" ? "Open album" : "Open artist", action: () => spOpen(r) },
   ]);
 }
 

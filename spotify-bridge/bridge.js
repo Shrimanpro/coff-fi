@@ -56,6 +56,11 @@
   const QUERIES = {
     assistedCurationSearch: "f78953bf9207d73493c27284103f5aeb6e728876d5793851bf79bc706127ff70",
     decorateContextTracks: "383de00240775c39a6afe0b1055dc562b2a3930894201f9762f3fc32a74971c7",
+    // Track URIs of an album / an artist's top tracks and releases (the "add to playlist" search).
+    assistedCurationSearchAlbum: "e33489c81fdab1986d8b785fb9bf13993a2d5ff171190c575963f97e525870fe",
+    assistedCurationSearchArtist: "a562324cea8976b4d51f08cee971bb180ce9279c947d27e0814675220b160cf7",
+    // Name and images of any albums, artists or tracks by URI.
+    fetchEntitiesForRecentlyPlayed: "cf5d2e94ffd82788470788ae1f6090cc3e9e774fb8fd383580634c6e6f50f7be",
   };
 
   let platform = null;
@@ -89,6 +94,11 @@
 
   function resolve(name) {
     const reg = platform.getRegistry();
+    // Registry keys are Symbol.for(name) in current builds; scanning is the fallback.
+    try {
+      const v = reg.resolve(Symbol.for(name));
+      if (v) return v;
+    } catch (e) {}
     for (const k of reg._map.keys()) {
       if (String(k && (k.description || k.name || k)) === name) return reg.resolve(k);
     }
@@ -139,7 +149,7 @@
     if (!imgs || !imgs.length) return null;
     const withW = imgs.filter((i) => i && i.url);
     const sorted = withW.slice().sort((a, b) => Math.abs((a.width || 300) - 640) - Math.abs((b.width || 300) - 640));
-    return (sorted[0] || withW[0] || {}).url || null;
+    return (sorted[0] || {}).url || null;
   };
 
   /** Track from LibraryAPI / PlaylistAPI items. */
@@ -178,6 +188,176 @@
     const dec = await query("decorateContextTracks", { uris });
     const tracks = (dec && dec.data && dec.data.tracks) || [];
     return tracks.filter((t) => t && t.__typename === "Track").map(fromGql);
+  }
+
+  // ---------- search with albums and artists, album and artist pages ----------
+
+  const uriOf = (w) => (w && w.data && typeof w.data.uri === "string" ? w.data.uri : null);
+  const kindOf = (uri) => (/^spotify:(track|album|artist):/.exec(uri || "") || [])[1] || null;
+  const uniq = (list) => [...new Set(list.filter(Boolean))];
+  const chunks = (list, n) => {
+    const out = [];
+    for (let i = 0; i < list.length; i += n) out.push(list.slice(i, i + n));
+    return out;
+  };
+
+  /** Album or artist from a GraphQL Album / Artist object (lookup or search item). */
+  function fromEntity(d) {
+    if (!d || typeof d.uri !== "string") return null;
+    const kind = kindOf(d.uri);
+    if (kind === "album") {
+      const name = d.name || "";
+      if (!name) return null;
+      return {
+        uri: d.uri,
+        name,
+        artists: ((d.artists && d.artists.items) || []).map((a) => a && a.profile && a.profile.name).filter(Boolean),
+        image: pickImage(d.coverArt && d.coverArt.sources),
+        year: (d.date && d.date.year) || null,
+      };
+    }
+    if (kind === "artist") {
+      const name = (d.profile && d.profile.name) || d.name || "";
+      if (!name) return null;
+      return { uri: d.uri, name, image: pickImage(d.visuals && d.visuals.avatarImage && d.visuals.avatarImage.sources) };
+    }
+    return null;
+  }
+
+  /** Full track details for URIs, in the order given. */
+  async function decorateTracks(uris) {
+    uris = uniq(uris);
+    if (!uris.length) return [];
+    const parts = await Promise.all(
+      chunks(uris, 50).map(async (part) => {
+        const dec = await query("decorateContextTracks", { uris: part });
+        return ((dec && dec.data && dec.data.tracks) || []).filter((t) => t && t.__typename === "Track").map(fromGql);
+      }),
+    );
+    const all = parts.flat();
+    const byUri = new Map(all.map((t) => [t.uri, t]));
+    // Relinked tracks can come back under another URI: keep those in their returned place.
+    return uris.every((u) => byUri.has(u)) ? uris.map((u) => byUri.get(u)) : all;
+  }
+
+  /** Albums and artists by URI (uri → album/artist). Missing ones are left out. */
+  async function lookup(uris) {
+    uris = uniq(uris);
+    const out = new Map();
+    await Promise.all(
+      chunks(uris, 25).map(async (part) => {
+        try {
+          const r = await query("fetchEntitiesForRecentlyPlayed", { uris: part });
+          for (const w of (r && r.data && r.data.lookup) || []) {
+            const e = fromEntity(w && w.data);
+            if (e) out.set(e.uri, e);
+          }
+        } catch (e) {
+          /* the caller falls back to what it already has */
+        }
+      }),
+    );
+    return out;
+  }
+
+  /** Songs, albums and artists, with Spotify's best match on its own as `top`. */
+  async function searchAll({ query: q, limit = 10 }) {
+    const res = await query("assistedCurationSearch", { term: q, limit, numberOfTopResults: limit });
+    const s = (res && res.data && res.data.searchV2) || {};
+    const wrap = (w) => (w && w.item ? w.item : w);
+    const inline = new Map();
+    const collect = (items) =>
+      (items || []).map(wrap).map((w) => {
+        const u = uriOf(w);
+        if (u && !inline.has(u)) inline.set(u, w.data);
+        return u;
+      });
+    const topUris = collect(s.topResultsV2 && s.topResultsV2.itemsV2).filter((u) => kindOf(u));
+    const trackUris = collect(s.tracksV2 && s.tracksV2.items).filter((u) => kindOf(u) === "track");
+    const albumUris = collect(s.albumsV2 && s.albumsV2.items).filter((u) => kindOf(u) === "album");
+    const artistUris = collect(s.artists && s.artists.items).filter((u) => kindOf(u) === "artist");
+
+    const top = topUris[0] || null;
+    const topKind = kindOf(top);
+    const [tracks, ents] = await Promise.all([
+      decorateTracks(topKind === "track" ? [top, ...trackUris] : trackUris),
+      lookup([...(topKind && topKind !== "track" ? [top] : []), ...albumUris, ...artistUris]),
+    ]);
+    const entity = (u) => ents.get(u) || fromEntity(inline.get(u));
+    const albums = albumUris.map(entity).filter(Boolean);
+    const artists = artistUris.map(entity).filter(Boolean);
+
+    let best = null;
+    if (topKind === "track") {
+      const t = tracks.find((x) => x.uri === top);
+      if (t) best = { kind: "track", ...t };
+    } else if (topKind) {
+      const e = entity(top);
+      if (e) best = { kind: topKind, ...e };
+    }
+    const norm = (x) => String(x || "").trim().toLowerCase();
+    const want = norm(q);
+    // Spotify's pick leans towards songs ("taylor swift" gives a song): an artist named exactly
+    // what was typed wins over a song, unless that song is itself an exact match. Album and artist
+    // picks are kept ("abbey road" is the album, not a band of that name).
+    if (best && best.kind === "track" && norm(best.title) !== want) {
+      const ar = artists.find((a) => norm(a.name) === want);
+      if (ar) best = { kind: "artist", ...ar };
+    }
+    if (!best) {
+      // No top result from Spotify: an exact name match, else the first song.
+      const ar = artists.find((a) => norm(a.name) === want);
+      const tr = tracks.find((t) => norm(t.title) === want);
+      const al = albums.find((a) => norm(a.name) === want);
+      if (ar) best = { kind: "artist", ...ar };
+      else if (tr) best = { kind: "track", ...tr };
+      else if (al) best = { kind: "album", ...al };
+      else if (tracks[0]) best = { kind: "track", ...tracks[0] };
+    }
+    const not = (x) => !best || x.uri !== best.uri;
+    return { top: best, tracks: tracks.filter(not), albums: albums.filter(not), artists: artists.filter(not) };
+  }
+
+  async function album({ uri }) {
+    const [res, meta] = await Promise.all([query("assistedCurationSearchAlbum", { uris: [uri], offset: 0, limit: 100 }), lookup([uri])]);
+    const albums = ((res && res.data && res.data.albums) || []).filter(Boolean);
+    const uris = [];
+    for (const a of albums) for (const it of (a.tracks && a.tracks.items) || []) uris.push(it && it.track && it.track.uri);
+    const tracks = await decorateTracks(uris);
+    let info = meta.get(uri) || fromEntity(albums.find((a) => a.uri === uri));
+    if (!info) {
+      const t = tracks[0];
+      if (!t) throw new Error("album not found");
+      info = { uri, name: t.album, artists: t.artists.slice(0, 1), image: t.art, year: null };
+    }
+    return { album: info, tracks };
+  }
+
+  async function artist({ uri }) {
+    const [res, meta] = await Promise.all([
+      query("assistedCurationSearchArtist", { uris: [uri], offset: 0, limit: 100, topTracksLimit: 100 }),
+      lookup([uri]),
+    ]);
+    const a = ((res && res.data && res.data.artists) || []).find((x) => x && x.__typename === "Artist");
+    if (!a) throw new Error("artist not found");
+    const disc = a.discography || {};
+    const topUris = ((disc.topTracks && disc.topTracks.items) || []).map((i) => i && i.track && i.track.uri);
+    const releases = (list) =>
+      ((list && list.items) || []).map((r) => r && r.releases && r.releases.items && r.releases.items[0]).filter((r) => r && r.uri);
+    const albumRel = releases(disc.albums);
+    const singleRel = releases(disc.singles);
+    const [tracks, ents] = await Promise.all([
+      decorateTracks(topUris.slice(0, 20)),
+      lookup([...albumRel, ...singleRel].slice(0, 80).map((r) => r.uri)),
+    ]);
+    const entity = (r) => ents.get(r.uri) || fromEntity(r);
+    const info = meta.get(uri) || fromEntity(a) || { uri, name: (tracks[0] && tracks[0].artists[0]) || "", image: null };
+    return {
+      artist: info,
+      tracks,
+      albums: albumRel.map(entity).filter(Boolean),
+      singles: singleRel.map(entity).filter(Boolean),
+    };
   }
 
   async function liked({ offset = 0, limit = 50 }) {
@@ -331,6 +511,9 @@
     seek,
     volume: ({ volume }) => api.playback.setVolume(Math.max(0, Math.min(1, volume))),
     search,
+    searchAll,
+    album,
+    artist,
     liked,
     playlists,
     playlist,

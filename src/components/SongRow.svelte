@@ -13,7 +13,18 @@
     onplay,
     flash = false,
     onmenu,
-  }: { track: Track; index: number; showArt?: boolean; showAlbum?: boolean; onplay: () => void; flash?: boolean; onmenu?: (e: MouseEvent) => void } = $props();
+    onalbum,
+  }: {
+    track: Track;
+    index: number;
+    showArt?: boolean;
+    showAlbum?: boolean;
+    onplay: () => void;
+    flash?: boolean;
+    onmenu?: (e: MouseEvent) => void;
+    /** Makes the album name a link (Spotify lists). */
+    onalbum?: () => void;
+  } = $props();
 
   // Rows not in the library (Spotify browse lists, negative ids) match the playing song by path.
   const current = $derived(track.id < 0 ? !!player.track && player.track.path === track.path : player.status.track_id === track.id);
@@ -46,7 +57,13 @@
     <div class="artist ellipsis">{track.artist}</div>
   </div>
   {#if showAlbum}
-    <div class="album ellipsis">{track.album}</div>
+    {#if onalbum}
+      <div class="album ellipsis">
+        <button class="album-link" title="Open {track.album}" onclick={onalbum} ondblclick={(e) => e.stopPropagation()}>{track.album}</button>
+      </div>
+    {:else}
+      <div class="album ellipsis">{track.album}</div>
+    {/if}
   {/if}
   <div class="fmt">{track.codec}</div>
   <div class="dur">{time(track.duration)}</div>
@@ -155,6 +172,20 @@
   .album {
     color: var(--text-2);
     font-size: 13px;
+  }
+  .album-link {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .album-link:hover {
+    color: var(--text);
+    text-decoration: underline;
   }
   .fmt {
     font-size: 10.5px;

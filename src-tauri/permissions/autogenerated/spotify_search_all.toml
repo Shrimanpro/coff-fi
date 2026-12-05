@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-spotify-search-all"
+description = "Enables the spotify_search_all command without any pre-configured scope."
+commands.allow = ["spotify_search_all"]
+
+[[permission]]
+identifier = "deny-spotify-search-all"
+description = "Denies the spotify_search_all command without any pre-configured scope."
+commands.deny = ["spotify_search_all"]

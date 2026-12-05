@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-spotify-album"
+description = "Enables the spotify_album command without any pre-configured scope."
+commands.allow = ["spotify_album"]
+
+[[permission]]
+identifier = "deny-spotify-album"
+description = "Denies the spotify_album command without any pre-configured scope."
+commands.deny = ["spotify_album"]

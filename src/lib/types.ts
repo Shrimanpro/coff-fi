@@ -217,6 +217,52 @@ export interface SpPage {
   total: number;
 }
 
+export interface SpAlbum {
+  uri: string;
+  name: string;
+  artists: string[];
+  image: string | null;
+  year: number | null;
+}
+
+export interface SpArtist {
+  uri: string;
+  name: string;
+  image: string | null;
+}
+
+/** Spotify's best match for a search. */
+export type SpTop = ({ kind: "track" } & SpTrack) | ({ kind: "album" } & SpAlbum) | ({ kind: "artist" } & SpArtist);
+
+/** Search results: the best match, then songs, albums and artists (the best match isn't repeated). */
+export interface SpSearch {
+  top: SpTop | null;
+  tracks: SpTrack[];
+  albums: SpAlbum[];
+  artists: SpArtist[];
+}
+
+export interface SpAlbumPage {
+  album: SpAlbum;
+  tracks: SpTrack[];
+}
+
+export interface SpArtistPage {
+  artist: SpArtist;
+  /** Top tracks. */
+  tracks: SpTrack[];
+  albums: SpAlbum[];
+  singles: SpAlbum[];
+}
+
+/** An album or artist page opened in the Spotify view. */
+export interface SpRef {
+  kind: "album" | "artist";
+  uri: string;
+  name: string;
+  image: string | null;
+}
+
 export interface SpPlaylist {
   uri: string;
   name: string;

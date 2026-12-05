@@ -57,6 +57,7 @@
 
   function spGo(t: "liked" | "playlists") {
     ui.spPlaylist = null;
+    ui.spStack = [];
     ui.spTab = t;
   }
 </script>

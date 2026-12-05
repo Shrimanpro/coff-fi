@@ -12,7 +12,8 @@
   import SongRow from "../components/SongRow.svelte";
   import VirtualList from "../components/VirtualList.svelte";
   import { api } from "../lib/ipc";
-  import { sp, spAsTrack, spotifyEnqueue, spotifyMenu, spotifyPlay, toast, ui } from "../lib/state.svelte";
+  import { sp, spAsTrack, spOpen, spotifyEnqueue, spotifyMenu, spotifyPlay, toast, ui } from "../lib/state.svelte";
+  import SpotifyPage from "./SpotifyPage.svelte";
 
   let { scroller }: { scroller: HTMLElement | null } = $props();
 
@@ -48,6 +49,16 @@
       if (listKey === key) loading = false;
     }
   }
+
+  /** Opens the album of a song in the list. */
+  function albumOf(t: SpTrack): (() => void) | undefined {
+    const uri = t.album_uri;
+    if (!uri) return undefined;
+    return () => spOpen({ kind: "album", uri, name: t.album, image: t.art });
+  }
+
+  /** The album or artist page open on top of the list. */
+  const page = $derived(ui.spStack.at(-1) ?? null);
 
   // ---------- playlists ----------
 
@@ -104,6 +115,10 @@
       <p>Connecting to Spotify's web player… If this stays here, open its window and sign in. Coff-fi drives Spotify's own player, which plays in the background.</p>
       <button class="pill-btn" onclick={() => api.spotifyShow().catch((e) => toast(String(e)))}>Open Spotify window</button>
     </div>
+  {:else if page}
+    {#key page.uri}
+      <SpotifyPage {page} />
+    {/key}
   {:else if listKey}
     {#if ui.spPlaylist}
       <button class="back" onclick={() => (ui.spPlaylist = null)}><Icon name="chev-left" size={16} /> Playlists</button>
@@ -132,7 +147,7 @@
     {:else if rows.length}
       <VirtualList items={rows} rowHeight={56} {scroller}>
         {#snippet row(t, i)}
-          <SongRow track={t} index={i} onplay={() => spotifyPlay(tracks, i, title)} onmenu={(e) => spotifyMenu(e, tracks[i])} />
+          <SongRow track={t} index={i} onplay={() => spotifyPlay(tracks, i, title)} onmenu={(e) => spotifyMenu(e, tracks[i])} onalbum={albumOf(tracks[i])} />
         {/snippet}
       </VirtualList>
     {:else if !loading}

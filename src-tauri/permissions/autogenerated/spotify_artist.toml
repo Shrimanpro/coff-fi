@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-spotify-artist"
+description = "Enables the spotify_artist command without any pre-configured scope."
+commands.allow = ["spotify_artist"]
+
+[[permission]]
+identifier = "deny-spotify-artist"
+description = "Denies the spotify_artist command without any pre-configured scope."
+commands.deny = ["spotify_artist"]

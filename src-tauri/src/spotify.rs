@@ -76,6 +76,67 @@ pub struct SpPlaylist {
     pub owner: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpAlbum {
+    pub uri: String,
+    pub name: String,
+    #[serde(default)]
+    pub artists: Vec<String>,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub year: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpArtist {
+    pub uri: String,
+    pub name: String,
+    #[serde(default)]
+    pub image: Option<String>,
+}
+
+/// Spotify's best match for a search, whatever its kind.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum SpTop {
+    Track(SpTrack),
+    Album(SpAlbum),
+    Artist(SpArtist),
+}
+
+/// Search results: the best match, then songs, albums and artists (the best match isn't repeated).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpSearch {
+    #[serde(default)]
+    pub top: Option<SpTop>,
+    #[serde(default)]
+    pub tracks: Vec<SpTrack>,
+    #[serde(default)]
+    pub albums: Vec<SpAlbum>,
+    #[serde(default)]
+    pub artists: Vec<SpArtist>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpAlbumPage {
+    pub album: SpAlbum,
+    #[serde(default)]
+    pub tracks: Vec<SpTrack>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpArtistPage {
+    pub artist: SpArtist,
+    /// Top tracks.
+    #[serde(default)]
+    pub tracks: Vec<SpTrack>,
+    #[serde(default)]
+    pub albums: Vec<SpAlbum>,
+    #[serde(default)]
+    pub singles: Vec<SpAlbum>,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct SpStatus {
     /// The bridge found the web player's internals.
@@ -415,6 +476,25 @@ pub fn spotify_reset(app: AppHandle) -> Res<()> {
 #[tauri::command]
 pub async fn spotify_search(app: AppHandle, query: String, limit: Option<u32>) -> Res<Vec<SpTrack>> {
     let v = request(&app, "search", json!({ "query": query, "limit": limit.unwrap_or(20) })).await?;
+    serde_json::from_value(v).map_err(err)
+}
+
+/// Search with albums and artists, and Spotify's best match first.
+#[tauri::command]
+pub async fn spotify_search_all(app: AppHandle, query: String, limit: Option<u32>) -> Res<SpSearch> {
+    let v = request(&app, "searchAll", json!({ "query": query, "limit": limit.unwrap_or(10) })).await?;
+    serde_json::from_value(v).map_err(err)
+}
+
+#[tauri::command]
+pub async fn spotify_album(app: AppHandle, uri: String) -> Res<SpAlbumPage> {
+    let v = request(&app, "album", json!({ "uri": uri })).await?;
+    serde_json::from_value(v).map_err(err)
+}
+
+#[tauri::command]
+pub async fn spotify_artist(app: AppHandle, uri: String) -> Res<SpArtistPage> {
+    let v = request(&app, "artist", json!({ "uri": uri })).await?;
     serde_json::from_value(v).map_err(err)
 }
 
