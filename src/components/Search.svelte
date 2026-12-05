@@ -1,8 +1,25 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { api } from "../lib/ipc";
-  import { clicks, goToTrack, openTile, playTile, playTracks, sp, spotifyMenu, spotifyPlay, tileMenu, trackMenu, ui } from "../lib/state.svelte";
-  import type { SearchResults, SpTrack, Tile, Track } from "../lib/types";
+  import {
+    clicks,
+    goToTrack,
+    openTile,
+    playTile,
+    playTracks,
+    sp,
+    spAlbumRef,
+    spArtistRef,
+    spOpen,
+    spotifyMenu,
+    spotifyPlay,
+    spPlayRef,
+    spRefMenu,
+    tileMenu,
+    trackMenu,
+    ui,
+  } from "../lib/state.svelte";
+  import type { SearchResults, SpRef, SpSearch, SpTrack, Tile, Track } from "../lib/types";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
 
@@ -12,7 +29,8 @@
   type Hit =
     | { type: "Song"; key: string; name: string; sub: string; covers: (string | null)[]; track: Track; index: number }
     | { type: "Album" | "Artist" | "Playlist"; key: string; name: string; sub: string; covers: string[]; tile: Tile }
-    | { type: "Spotify"; key: string; name: string; sub: string; covers: (string | null)[]; sp: SpTrack; index: number };
+    | { type: "Spotify"; key: string; name: string; sub: string; covers: (string | null)[]; sp: SpTrack; list: SpTrack[]; index: number; top?: boolean }
+    | { type: "SpAlbum" | "SpArtist"; key: string; name: string; sub: string; covers: (string | null)[]; ref: SpRef; top?: boolean };
 
   let input = $state<HTMLInputElement>();
   let field = $state<HTMLElement>();
@@ -28,6 +46,8 @@
 
   // Spotify results come from the web player (slower: its own debounce and sequence).
   let spRes = $state<SpTrack[]>([]);
+  /** In the Spotify view: the best match, songs, albums and artists. */
+  let spAll = $state<SpSearch | null>(null);
   let spSeq = 0;
   /** A Spotify search for the current query has finished (or can't run). */
   let spDone = $state(true);
@@ -35,15 +55,44 @@
   $effect(() => {
     const q = query.trim();
     const ready = sp.ready;
+    const all = ui.spotify;
     clearTimeout(spTimer);
     const mine = ++spSeq;
     if (!q || !ready) {
       spRes = [];
+      spAll = null;
       spDone = true;
       return;
     }
     spDone = false;
     spTimer = setTimeout(() => {
+      if (all) {
+        api
+          .spotifySearchAll(q, 10)
+          .then((r) => {
+            if (mine !== spSeq) return;
+            spAll = r;
+            spRes = [];
+            // Spotify's results lead in the Spotify view: start on its best match.
+            sel = 0;
+          })
+          // Fall back to songs only, as outside the Spotify view.
+          .catch(() =>
+            api.spotifySearch(q, 12).then((r) => {
+              if (mine !== spSeq) return;
+              spAll = null;
+              spRes = r;
+            }),
+          )
+          .catch(() => {
+            if (mine === spSeq) spRes = [];
+          })
+          .finally(() => {
+            if (mine === spSeq) spDone = true;
+          });
+        return;
+      }
+      spAll = null;
       api
         .spotifySearch(q, 12)
         .then((r) => {
@@ -80,12 +129,64 @@
   // Your own library (local files or Navidrome) first, grouped by type: playlists, albums, songs,
   // artists, each ranked by the backend. Spotify's songs always come after. They also arrive
   // later, so appending them never shifts the row under the cursor.
+  // In the Spotify view, Spotify leads instead: its best match, then songs, albums and artists,
+  // then your own library.
   const hits = $derived.by((): Hit[] => {
+    if (ui.spotify && spAll) return [...spotifyAllHits(spAll), ...localHits()];
     const spotify = spRes.map(
-      (t, i): Hit => ({ type: "Spotify", key: `Spotify:${t.uri}:${i}`, name: t.title, sub: [t.artists.join(", "), t.album].filter(Boolean).join(" · "), covers: [t.art], sp: t, index: i }),
+      (t, i): Hit => ({ type: "Spotify", key: `Spotify:${t.uri}:${i}`, name: t.title, sub: songSub(t), covers: [t.art], sp: t, list: spRes, index: i }),
     );
     return [...localHits(), ...spotify];
   });
+
+  const songSub = (t: SpTrack) => [t.artists.join(", "), t.album].filter(Boolean).join(" · ");
+
+  function spotifyAllHits(r: SpSearch): Hit[] {
+    const top = r.top;
+    const songs = (top?.kind === "track" ? [top as SpTrack, ...r.tracks] : r.tracks).slice(0, top?.kind === "track" ? 9 : 8);
+    const song = (t: SpTrack, i: number): Hit => ({
+      type: "Spotify",
+      key: `Spotify:${t.uri}:${i}`,
+      name: t.title,
+      sub: songSub(t),
+      covers: [t.art],
+      sp: t,
+      list: songs,
+      index: i,
+      top: i === 0 && top?.kind === "track",
+    });
+    const albumHit = (a: SpSearch["albums"][number], isTop = false): Hit => ({
+      type: "SpAlbum",
+      key: `SpAlbum:${a.uri}`,
+      name: a.name,
+      sub: [a.artists.join(", "), a.year].filter(Boolean).join(" · "),
+      covers: [a.image],
+      ref: spAlbumRef(a),
+      top: isTop,
+    });
+    const artistHit = (a: SpSearch["artists"][number], isTop = false): Hit => ({
+      type: "SpArtist",
+      key: `SpArtist:${a.uri}`,
+      name: a.name,
+      sub: "Artist",
+      covers: [a.image],
+      ref: spArtistRef(a),
+      top: isTop,
+    });
+    const out: Hit[] = [];
+    if (top?.kind === "album") out.push(albumHit(top, true));
+    else if (top?.kind === "artist") out.push(artistHit(top, true));
+    out.push(...songs.map(song));
+    out.push(...r.albums.slice(0, 6).map((a) => albumHit(a)));
+    out.push(...r.artists.slice(0, 5).map((a) => artistHit(a)));
+    return out;
+  }
+
+  /** The type badge of a result. */
+  function badge(h: Hit): string {
+    const kind = h.type === "SpAlbum" ? "Album" : h.type === "SpArtist" ? "Artist" : h.type === "Spotify" && ui.spotify && spAll ? "Song" : h.type;
+    return "top" in h && h.top ? `Top result · ${kind}` : kind;
+  }
 
   function localHits(): Hit[] {
     if (!res) return [];
@@ -160,7 +261,8 @@
   /** Enter / double click: play it. */
   function play(h: Hit) {
     if (h.type === "Song") playTracks(res?.songs ?? [h.track], h.index, `Search: ${query.trim()}`);
-    else if (h.type === "Spotify") spotifyPlay(spRes, h.index, `Spotify: ${query.trim()}`);
+    else if (h.type === "Spotify") spotifyPlay(h.list, h.index, `Spotify: ${query.trim()}`);
+    else if ("ref" in h) spPlayRef(h.ref);
     else playTile(h.tile);
     done();
   }
@@ -170,6 +272,7 @@
     if (h.type === "Song") goToTrack(h.track);
     // Spotify songs have no page here: opening one plays it.
     else if (h.type === "Spotify") return play(h);
+    else if ("ref" in h) spOpen(h.ref);
     else openTile(h.tile);
     done();
   }
@@ -177,6 +280,7 @@
   function menu(e: MouseEvent, h: Hit) {
     if (h.type === "Song") trackMenu(e, h.track);
     else if (h.type === "Spotify") spotifyMenu(e, h.sp);
+    else if ("ref" in h) spRefMenu(e, h.ref);
     else tileMenu(e, h.tile);
   }
 
@@ -214,6 +318,7 @@
     <p class="none">Nothing matches “{query.trim()}”.</p>
   {/if}
   {#each hits as h, i (h.key)}
+    {@const round = h.type === "Artist" || h.type === "SpArtist"}
     <div
       data-hit={i}
       class="hit"
@@ -225,12 +330,14 @@
       oncontextmenu={(e) => menu(e, h)}
       use:clicks={{ single: () => openHit(h), double: () => play(h) }}
     >
-      <div class="thumb" class:round={h.type === "Artist"}>
-        <Cover covers={h.covers} size={96} radius={h.type === "Artist" ? 999 : 6} round={h.type === "Artist"} />
+      <div class="thumb" class:round>
+        <Cover covers={h.covers} size={96} radius={round ? 999 : 6} {round} />
       </div>
       <div class="text">
         <div class="name ellipsis">{h.name}</div>
-        <div class="sub"><span class="type t-{h.type.toLowerCase()}">{h.type}</span><span class="ellipsis">{h.sub}</span></div>
+        <div class="sub">
+          <span class="type t-{h.type.toLowerCase()}" class:t-spotify={h.type.startsWith("Sp")}>{badge(h)}</span><span class="ellipsis">{h.sub}</span>
+        </div>
       </div>
     </div>
   {/each}
