@@ -275,4 +275,22 @@ export interface SpStatus {
   ready: boolean;
   logged_in: boolean;
   ad: boolean;
+  /** Something outside coff-fi is playing on the Spotify account (Discord Listen Along on the
+   *  same account, Spotify Connect from another device). */
+  away?: SpAway | null;
+}
+
+export interface SpAway {
+  /** "external", or the name of the device that took over. */
+  by: string;
+  uri: string;
+  title: string;
+  artist: string;
+  album: string;
+  image: string | null;
+  duration: number;
+  position: number;
+  playing: boolean;
+  /** Its library row, when it's a song. */
+  track: Track | null;
 }

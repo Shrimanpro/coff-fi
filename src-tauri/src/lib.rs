@@ -723,7 +723,11 @@ fn enqueue(app: AppHandle, st: State<AppState>, ids: Vec<i64>, next: bool) -> Re
 }
 
 #[tauri::command]
-fn player_cmd(st: State<AppState>, cmd: String, value: Option<f64>) -> Res<()> {
+fn player_cmd(app: AppHandle, st: State<AppState>, cmd: String, value: Option<f64>) -> Res<()> {
+    // While something outside plays on the Spotify account, play/pause/seek control that.
+    if spotify::away_control(&app, &cmd, value) {
+        return Ok(());
+    }
     let c = match cmd.as_str() {
         "toggle" => Cmd::Toggle,
         "play" => Cmd::SetPlaying(true),
@@ -1033,6 +1037,17 @@ fn apply_control(app: &AppHandle, c: Control) {
 }
 
 fn on_control(app: &AppHandle, c: Control) {
+    let away = match c {
+        Control::Play => spotify::away_control(app, "play", None),
+        Control::Pause => spotify::away_control(app, "pause", None),
+        Control::Toggle => spotify::away_control(app, "toggle", None),
+        Control::SeekTo(s) => spotify::away_control(app, "seek", Some(s)),
+        Control::SeekBy(d) => spotify::away_position().is_some_and(|p| spotify::away_control(app, "seek", Some(p + d))),
+        _ => false,
+    };
+    if away {
+        return;
+    }
     let st = app.state::<AppState>();
     let pos = st.player.status.read().position;
     st.player.send(match c {
@@ -1408,6 +1423,7 @@ pub fn run() {
             remote_call,
             spotify::spotify_event,
             spotify::spotify_status,
+            spotify::spotify_back,
             spotify::spotify_show,
             spotify::spotify_reset,
             spotify::spotify_search,

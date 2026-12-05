@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { api, blurSrc } from "../lib/ipc";
-  import { anchors, player, ui } from "../lib/state.svelte";
+  import { anchors, player, sp, ui } from "../lib/state.svelte";
+  import AwayBadge from "./AwayBadge.svelte";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
   import Lyrics from "./Lyrics.svelte";
@@ -100,6 +101,7 @@
         <div class="scrub"><Scrubber inline tone="light" /></div>
         <div class="title ellipsis">{t.title}</div>
         <div class="artist ellipsis">{t.artist}</div>
+        {#if sp.away}<div class="where"><AwayBadge tone="light" /></div>{/if}
         <div class="controls"><Transport big /></div>
       </div>
       <div class="right">
@@ -112,6 +114,10 @@
 </div>
 
 <style>
+  .where {
+    display: flex;
+    margin-top: 10px;
+  }
   .full {
     position: fixed;
     inset: 0;

@@ -6,6 +6,7 @@
   import { anchors, enqueueTracks, openMenu, player, setVolume, sp, toast, ui, volume } from "../lib/state.svelte";
   import Cover from "./Cover.svelte";
   import RemoteBadge from "./RemoteBadge.svelte";
+  import AwayBadge from "./AwayBadge.svelte";
   import Icon from "./Icon.svelte";
   import TvButton from "./TvButton.svelte";
   import Scrubber from "./Scrubber.svelte";
@@ -73,7 +74,8 @@
     <div class="meta">
       <div class="title ellipsis">{t?.title ?? ""}</div>
       <div class="artist ellipsis">{t?.artist ?? ""}{t?.album ? ` — ${t.album}` : ""}</div>
-      {#if remote.target || remote.controllers.length}<div class="where"><RemoteBadge /></div>{/if}
+      {#if sp.away}<div class="where"><AwayBadge /></div>
+      {:else if remote.target || remote.controllers.length}<div class="where"><RemoteBadge /></div>{/if}
     </div>
     <button class="icon-btn" class:on={player.fav} title={player.fav ? "Unfavorite" : "Favorite"} onclick={fav}>
       <Icon name={player.fav ? "star-fill" : "star"} />

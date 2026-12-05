@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { api, isSpotify } from "./ipc";
 import { remote, remoteApi } from "./remote.svelte";
-import type { Device, PlayMode, QueueView, Settings, SleepState, SpAlbum, SpArtist, SpRef, SpStatus, SpTrack, Status, Tile, TileKind, Track } from "./types";
+import type { Device, PlayMode, QueueView, Settings, SleepState, SpAlbum, SpArtist, SpAway, SpRef, SpStatus, SpTrack, Status, Tile, TileKind, Track } from "./types";
 
 export interface MenuItem {
   label: string;
@@ -57,7 +57,60 @@ export const queue = $state<QueueView>({ name: "", pos: 0, shuffle: false, repea
 export const conf = $state({ s: null as Settings | null });
 
 /** The Spotify web player bridge. */
-export const sp = $state<SpStatus>({ ready: false, logged_in: false, ad: false });
+export const sp = $state<SpStatus>({ ready: false, logged_in: false, ad: false, away: null });
+
+// ---------- away: something outside coff-fi plays on the Spotify account ----------
+//
+// While Listen Along (or another device) plays on the Spotify account, coff-fi's own song is
+// paused. The player shows what's actually playing instead, and coff-fi's own track and status
+// are kept here, updated by its events, until it takes playback back.
+const own = { track: null as Track | null, status: null as Status | null };
+
+function awayTrack(a: SpAway): Track {
+  return (
+    a.track ?? {
+      id: -1,
+      path: a.uri,
+      dir: "Spotify",
+      title: a.title,
+      artist: a.artist,
+      album: a.album,
+      album_artist: a.artist,
+      track_no: null,
+      year: null,
+      duration: a.duration,
+      codec: "spotify",
+      sample_rate: null,
+      bit_depth: null,
+      bitrate: null,
+      cover: a.image,
+    }
+  );
+}
+
+function applySpotify(s: SpStatus) {
+  const a = s.away ?? null;
+  Object.assign(sp, s, { away: a });
+  if (a) {
+    if (!own.status) {
+      own.track = player.track;
+      own.status = player.status;
+    }
+    const t = awayTrack(a);
+    const changed = player.track?.path !== t.path;
+    player.track = t;
+    player.status = { track_id: own.status.track_id, playing: a.playing, position: a.position, duration: a.duration };
+    player.at = performance.now();
+    if (changed) refreshFav();
+  } else if (own.status) {
+    player.track = own.track;
+    player.status = own.status;
+    player.at = performance.now();
+    own.track = null;
+    own.status = null;
+    refreshFav();
+  }
+}
 
 function readSpotifyView(): boolean {
   try {
@@ -160,7 +213,7 @@ async function refreshQueue() {
 }
 
 async function refreshFav() {
-  player.fav = player.track ? await api.isFavorite(player.track.id) : false;
+  player.fav = player.track && player.track.id >= 0 ? await api.isFavorite(player.track.id).catch(() => false) : false;
 }
 
 async function refreshCached() {
@@ -170,9 +223,16 @@ async function refreshCached() {
 /** Loads the player, queue and sleep timer of whichever device the UI is showing. */
 async function syncPlayer() {
   const [st] = await Promise.all([api.status(), refreshQueue()]);
+  const own_track = st.track_id != null ? (queue.tracks.find((t) => t.id === st.track_id) ?? null) : null;
+  if (own.status && !remote.target) {
+    // Listen Along is showing: refresh coff-fi's own song behind it.
+    own.status = st;
+    own.track = own_track;
+    return;
+  }
   player.status = st;
   player.at = performance.now();
-  player.track = st.track_id != null ? (queue.tracks.find((t) => t.id === st.track_id) ?? null) : null;
+  player.track = own_track;
   refreshFav();
   refreshCached();
   if (ui.platform === "ios" || remote.target) player.sleep = await api.getSleep().catch(() => player.sleep);
@@ -248,14 +308,22 @@ export async function init() {
   }
   remote.devices = await remoteApi.devices().catch(() => []);
   await syncPlayer();
-  api.spotifyStatus().then((s) => Object.assign(sp, s)).catch(() => {});
+  api.spotifyStatus().then(applySpotify).catch(() => {});
 
   await Promise.all([
     on<Status>("player://state", (p) => {
+      if (own.status) {
+        own.status = p;
+        return;
+      }
       player.status = p;
       player.at = performance.now();
     }),
     on<Track | null>("player://track", (p) => {
+      if (own.status) {
+        own.track = p;
+        return;
+      }
       player.track = p;
       refreshFav();
       refreshCached();
@@ -292,7 +360,7 @@ export async function init() {
       else if (e.payload.left) toast(`${e.payload.left} stopped controlling this device`);
     }),
     listen<string>("app://error", (e) => toast(e.payload)),
-    listen<SpStatus>("spotify://status", (e) => Object.assign(sp, e.payload)),
+    listen<SpStatus>("spotify://status", (e) => applySpotify(e.payload)),
     listen<boolean>("source://changed", async () => {
       if (remote.target) return;
       ui.collection = null;

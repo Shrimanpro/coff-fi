@@ -46,6 +46,7 @@ permissions = [
   "allow-remote-call",
   "allow-spotify-event",
   "allow-spotify-status",
+  "allow-spotify-back",
   "allow-spotify-show",
   "allow-spotify-reset",
   "allow-spotify-search",

@@ -144,6 +144,91 @@ pub struct SpStatus {
     pub logged_in: bool,
     /// Spotify is playing an ad (free tier).
     pub ad: bool,
+    /// Set while something outside coff-fi plays on the Spotify account (see [`Away`]).
+    pub away: Option<Away>,
+}
+
+/// What plays on the Spotify account while coff-fi has stepped aside: a Discord "Listen Along"
+/// or Web API play on this same account, or Spotify Connect moving playback to another device.
+/// Shown (and sent to Discord / the OS) in place of coff-fi's own paused song.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Away {
+    /// "external", or the name of the device that took over.
+    pub by: String,
+    pub uri: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub image: Option<String>,
+    pub duration: f64,
+    pub position: f64,
+    pub playing: bool,
+    /// Its library row (added like any Spotify song coff-fi plays), so the UI can show it with
+    /// cover, lyrics and favourite like its own songs. `None` for podcasts.
+    #[serde(skip_deserializing)]
+    pub track: Option<db::Track>,
+}
+
+static AWAY: Mutex<Option<Away>> = Mutex::new(None);
+
+fn set_away(app: &AppHandle, mut next: Option<Away>) {
+    if let Some(a) = next.as_mut() {
+        let prev = AWAY.lock().as_ref().filter(|p| p.uri == a.uri).and_then(|p| p.track.clone());
+        a.track = prev.or_else(|| away_row(app, a));
+    }
+    let was = std::mem::replace(&mut *AWAY.lock(), next.clone()).is_some();
+    if !was && next.is_none() {
+        return;
+    }
+    let _ = app.emit("spotify://status", status());
+    let now = next.map(|a| crate::integrations::AwayNow {
+        np: crate::integrations::NowPlaying { id: a.track.as_ref().map_or(-1, |t| t.id), title: a.title, artist: a.artist, album: a.album, duration: a.duration, cover: None },
+        art: a.image,
+        playing: a.playing,
+        position: a.position,
+    });
+    app.state::<AppState>().integrations.send(crate::integrations::Msg::Away(now));
+}
+
+fn away_row(app: &AppHandle, a: &Away) -> Option<db::Track> {
+    if !a.uri.starts_with("spotify:track:") {
+        return None;
+    }
+    let sp = SpTrack {
+        uri: a.uri.clone(),
+        title: a.title.clone(),
+        artists: a.artist.split(", ").filter(|s| !s.is_empty()).map(String::from).collect(),
+        album: a.album.clone(),
+        album_uri: None,
+        duration_ms: (a.duration * 1000.0) as u64,
+        art: a.image.clone(),
+        playable: true,
+    };
+    let st = app.state::<AppState>();
+    let mut conn = st.db.lock();
+    let id = *ensure_rows(&mut conn, &[sp]).ok()?.first()?;
+    db::track(&conn, id).ok().flatten()
+}
+
+/// Play/pause/seek go to the outside playback while coff-fi has stepped aside. Returns false
+/// when not away (the command is coff-fi's own).
+pub fn away_control(app: &AppHandle, cmd: &str, value: Option<f64>) -> bool {
+    let Some(playing) = AWAY.lock().as_ref().map(|a| a.playing) else { return false };
+    let action = match cmd {
+        "toggle" if playing => "pause",
+        "toggle" | "play" => "resume",
+        "pause" => "pause",
+        "seek" => "seek",
+        _ => return false,
+    };
+    send(app, "away", json!({ "action": action, "position": value }));
+    true
+}
+
+/// Current position of the outside playback (for relative seeks from media keys).
+pub fn away_position() -> Option<f64> {
+    AWAY.lock().as_ref().map(|a| a.position)
 }
 
 #[derive(Default)]
@@ -158,7 +243,7 @@ struct Ctl {
 static CTL: LazyLock<Ctl> = LazyLock::new(Ctl::default);
 
 fn status() -> SpStatus {
-    SpStatus { ready: CTL.ready.load(Ordering::Acquire), logged_in: CTL.logged_in.load(Ordering::Acquire), ad: CTL.ad.load(Ordering::Acquire) }
+    SpStatus { ready: CTL.ready.load(Ordering::Acquire), logged_in: CTL.logged_in.load(Ordering::Acquire), ad: CTL.ad.load(Ordering::Acquire), away: AWAY.lock().clone() }
 }
 
 // ---------- window ----------
@@ -300,6 +385,8 @@ pub fn spotify_event(app: AppHandle, payload: Value) {
             let logged_in = data.get("loggedIn").and_then(Value::as_bool).unwrap_or(false);
             CTL.logged_in.store(logged_in, Ordering::Release);
             CTL.ready.store(logged_in, Ordering::Release);
+            // A (re)loaded web player starts fresh: nothing outside plays through it yet.
+            set_away(&app, None);
             let _ = app.emit("spotify://status", status());
             on_ready(&app);
         }
@@ -346,6 +433,12 @@ pub fn spotify_event(app: AppHandle, payload: Value) {
             };
             crate::on_control(&app, c);
         }
+        "away" => {
+            let active = data.get("active").and_then(Value::as_bool) == Some(true);
+            set_away(&app, if active { serde_json::from_value::<Away>(data).ok() } else { None });
+        }
+        "diag" => eprintln!("[spotify] diag: {data}"),
+        "remote" => eprintln!("[spotify] playback taken over from outside coff-fi, pausing: {data}"),
         #[cfg(debug_assertions)]
         "repl" => eprintln!("[spotify] {payload}"),
         _ => {}
@@ -449,6 +542,13 @@ pub fn cover_bytes(url: &str) -> Result<Vec<u8>> {
 }
 
 // ---------- commands for the app UI ----------
+
+/// "Back to coff-fi": resume coff-fi's own song, taking Spotify playback back from whatever
+/// outside playback it stepped aside for.
+#[tauri::command]
+pub fn spotify_back(st: State<AppState>) {
+    st.player.send(Cmd::SetPlaying(true));
+}
 
 #[tauri::command]
 pub fn spotify_status() -> SpStatus {

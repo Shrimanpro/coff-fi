@@ -51,7 +51,7 @@ pub async fn call(app: &AppHandle, cmd: &str, a: Value) -> Result<Value, String>
         "is_favorite" => ok(crate::is_favorite(st(), arg(&a, "id")?)),
         "play_tracks" => ok(crate::play_tracks(app.clone(), st(), arg(&a, "ids")?, arg(&a, "start")?, arg(&a, "name")?)),
         "enqueue" => ok(crate::enqueue(app.clone(), st(), arg(&a, "ids")?, arg(&a, "next")?)),
-        "player_cmd" => ok(crate::player_cmd(st(), arg(&a, "cmd")?, arg(&a, "value")?)),
+        "player_cmd" => ok(crate::player_cmd(app.clone(), st(), arg(&a, "cmd")?, arg(&a, "value")?)),
         "get_status" => ok(Ok(crate::get_status(st()))),
         "set_volume" => {
             crate::set_volume(app.clone(), st(), arg(&a, "volume")?)?;

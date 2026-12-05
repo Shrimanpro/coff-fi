@@ -133,12 +133,23 @@
       api.rootlist = resolve("RootlistAPI");
       api.playlist = resolve("PlaylistAPI");
       api.gql = resolve("GraphQLLoader");
+      try {
+        api.connect = resolve("ConnectAPI");
+        watchDevices();
+      } catch (e) {}
     } catch (e) {
       send("error", "bridge init: " + e.message);
       return false;
     }
     refreshQueryHashes();
     send("ready", { loggedIn: !!platform.username, version: platform.version || null });
+    // React to player updates as they happen (ads are caught before they're heard); the
+    // interval is only a fallback in case the event API changes.
+    try {
+      api.player.getEvents().addListener("update", () => poll());
+    } catch (e) {
+      send("error", "bridge: no player events, polling only");
+    }
     setInterval(poll, 500);
     return true;
   }
@@ -393,13 +404,78 @@
   let lastSent = 0;
   let lastAd = false;
 
+  // Ads are `spotify:ad:` and `spotify:interruption:` items. Missing the second kind used to
+  // look like "Spotify moved on to another song", so coff-fi skipped ours.
+  const AD_URI = /^spotify:(ad|interruption):/;
   const isAd = (s) =>
-    !!(s && (s.adBreakContext || (s.item && (s.item.type === "ad" || String(s.item.uri || "").startsWith("spotify:ad:")))));
+    !!(
+      s &&
+      (s.adBreakContext ||
+        (s.item && (s.item.type === "ad" || s.item.type === "interruption" || AD_URI.test(String(s.item.uri || "")))))
+    );
+  /** A regular song or episode (what autoplay would move on to), as opposed to an ad. */
+  const isContent = (item) => !!item && /^spotify:(track|episode|local):/.test(String(item.uri || ""));
   const matches = (s, uri) =>
     !!(s && s.item && (s.item.uri === uri || (s.item.metadata && s.item.metadata.requested_uri === uri)));
+  /** Another device on this Spotify account (a phone, the desktop app, a Discord "Listen Along"
+   *  on the same account) is playing. The player state then describes *that* device. */
+  let activeDevice = null;
+  function takeDevice(d) {
+    if (d && typeof d === "object" && typeof d.then !== "function") activeDevice = d;
+  }
+  // ConnectAPI.getActiveDevice() is synchronous in some builds and a Promise in others, so
+  // also read the raw connect state and follow its update events.
+  function refreshDevice() {
+    const c = api.connect;
+    if (!c) return;
+    try {
+      const st = c.getConnectState ? c.getConnectState() : c.state;
+      if (st && "activeDevice" in st) takeDevice(st.activeDevice);
+      const d = c.getActiveDevice && c.getActiveDevice();
+      if (d && typeof d.then === "function") d.then(takeDevice, () => {});
+      else takeDevice(d);
+    } catch (e) {}
+  }
+  function watchDevices() {
+    refreshDevice();
+    try {
+      const ev = api.connect.getEvents && api.connect.getEvents();
+      if (ev && ev.addListener) ev.addListener("update", (e) => takeDevice(e && e.data && e.data.activeDevice));
+    } catch (e) {}
+  }
+  function remoteName() {
+    refreshDevice();
+    const d = activeDevice;
+    return d && d.isLocal === false ? d.name || "another device" : null;
+  }
   const posOf = (s) => (s.positionAsOfTimestamp + (s.isPaused ? 0 : Date.now() - s.timestamp)) / 1000;
 
+  // Coff-fi's song is paused just before its end and coff-fi moves on itself. Left to run out,
+  // Spotify's autoplay starts a recommended song first; that song reaches Spotify's servers (and
+  // the Spotify status on Discord) before coff-fi can stop it.
+  const END_EARLY_MS = 250;
+  let endTimer = 0;
+  function armEnd(s) {
+    clearTimeout(endTimer);
+    if (!target || target.pending || !matches(s, target.uri) || s.isPaused || !(s.duration > 0)) return;
+    const uri = target.uri;
+    const left = s.duration - posOf(s) * 1000 - END_EARLY_MS;
+    endTimer = setTimeout(() => {
+      let now;
+      try {
+        now = api.player.getState();
+      } catch (e) {
+        return;
+      }
+      if (!target || target.uri !== uri || target.pending || !matches(now, uri) || now.isPaused) return;
+      // A seek or a buffering stall moved the end: wait for the new one.
+      if (now.duration - posOf(now) * 1000 > END_EARLY_MS + 400) return armEnd(now);
+      ended("finished", now);
+    }, Math.max(0, left));
+  }
+
   async function startTarget(start) {
+    endAway();
     const uri = target.uri;
     target.pending = null;
     target.seen = false;
@@ -410,7 +486,13 @@
       const cur = api.player.getState();
       if (api.player.setRepeat && (!cur || cur.repeat !== 0)) Promise.resolve(api.player.setRepeat(0)).catch(() => {});
     } catch (e) {}
-    await api.player.play({ uri }, {});
+    try {
+      await api.player.play({ uri }, {});
+    } catch (e) {
+      // Tell coff-fi it isn't playing (it would otherwise keep counting, and show it on Discord).
+      send("state", { uri, playing: false, position: start, duration: 0, ad: false, ours: true });
+      throw e;
+    }
     if (start > 0.5) {
       // Seek once the new track is actually loaded.
       for (let i = 0; i < 20; i++) {
@@ -422,6 +504,8 @@
   }
 
   async function play({ uri, start = 0, play = true }) {
+    clearTimeout(endTimer);
+    endAway();
     target = { uri, seen: false, pending: null };
     if (!play) {
       // Loaded paused (e.g. session restore): start only when resumed.
@@ -455,6 +539,13 @@
     }
     if (!s) return;
     const ad = isAd(s);
+    const remote = remoteName();
+    if (remote) {
+      // Playback moved to another device: not our track ending.
+      if (target && !target.pending) stepAside(remote, s);
+      if (away) reportAway(s, remote);
+      return;
+    }
     if (target && !target.pending && !ad) {
       if (matches(s, target.uri)) {
         if (target.t0 && !s.isPaused && !s.isBuffering) {
@@ -462,13 +553,20 @@
           target.t0 = 0;
         }
         target.seen = true;
+        target.lastPos = posOf(s);
+        if (s.duration > 0) target.dur = s.duration / 1000;
+        armEnd(s);
         // Paused at the very end (no autoplay): finished.
-        if (s.isPaused && s.duration > 0 && posOf(s) * 1000 >= s.duration - 1200) return ended();
-      } else if (target.seen && s.item) {
-        // Spotify moved on by itself (autoplay / context): the track finished.
-        return ended();
+        if (s.isPaused && s.duration > 0 && posOf(s) * 1000 >= s.duration - 1200) return ended("finished", s);
+      } else if (target.seen && isContent(s.item)) {
+        // Autoplay only moves on at the end of our track. A different song mid-track was started
+        // from outside (a Web API "play", e.g. Discord Listen Along on this same Spotify account,
+        // or Spotify Connect from a phone): coff-fi steps aside instead of skipping its queue.
+        if (target.dur > 0 && (target.lastPos || 0) < target.dur - 5) return stepAside("external", s);
+        return ended("moved_on", s);
       }
     }
+    if (away) reportAway(s);
     const state = {
       uri: target ? target.uri : (s.item && s.item.uri) || null,
       playing: !s.isPaused,
@@ -485,15 +583,98 @@
     }
     const sig = [state.uri, state.playing, state.ad, state.ours].join("|");
     const now = Date.now();
-    if (sig !== last || (state.playing && now - lastSent > 2000)) {
+    // Re-sent while paused too (less often), so a report coff-fi dropped can't leave it thinking
+    // the song still plays.
+    if (sig !== last || now - lastSent > (state.playing ? 2000 : 5000)) {
       last = sig;
       lastSent = now;
       send("state", state);
     }
   }
 
-  function ended() {
+  /** Someone else took over this Spotify account's playback. Coff-fi pauses on its current song
+   *  (it restarts there when resumed) and leaves Spotify alone. */
+  function stepAside(by, s) {
+    clearTimeout(endTimer);
+    const at = target.lastPos || 0;
+    target.pending = { start: at };
+    away = { by, sig: "", sent: 0 };
+    send("remote", { by, uri: target.uri, now: s && s.item && s.item.uri, context: s && s.context && s.context.uri });
+    send("state", { uri: target.uri, playing: false, position: at, duration: target.dur || 0, ad: false, ours: true });
+    last = "";
+  }
+
+  // ---------- away: something outside coff-fi is playing on this Spotify account ----------
+
+  let away = null; // { by, sig, sent }
+
+  function imageOf(item) {
+    const list = [].concat((item.album && item.album.images) || [], item.images || []);
+    const rank = { xlarge: 4, large: 3, standard: 2, default: 2, small: 1 };
+    let best = null;
+    for (const im of list) {
+      if (!im || !im.url) continue;
+      const r = rank[im.label] || (im.width || 0) / 100;
+      if (!best || r > best.r) best = { r, url: im.url };
+    }
+    const m = item.metadata || {};
+    let url = best ? best.url : m.image_xlarge_url || m.image_large_url || m.image_url || null;
+    if (url && url.startsWith("spotify:image:")) url = "https://i.scdn.co/image/" + url.slice(14);
+    return url && url.startsWith("https://") ? url : null;
+  }
+
+  /** Tells coff-fi what is actually playing while it has stepped aside. */
+  function reportAway(s, by) {
+    if (by) away.by = by;
+    const it = s.item;
+    if (!it || !isContent(it)) return;
+    const m = it.metadata || {};
+    const info = {
+      active: true,
+      by: away.by,
+      uri: it.uri,
+      title: it.name || m.title || "",
+      artist: Array.isArray(it.artists) && it.artists.length ? it.artists.map((a) => a.name).filter(Boolean).join(", ") : m.artist_name || "",
+      album: (it.album && it.album.name) || m.album_title || "",
+      image: imageOf(it),
+      duration: (s.duration || 0) / 1000,
+      position: posOf(s),
+      playing: !s.isPaused,
+    };
+    const sig = [info.uri, info.playing, info.by, info.image].join("|");
+    const now = Date.now();
+    if (sig !== away.sig || now - away.sent > 5000) {
+      away.sig = sig;
+      away.sent = now;
+      send("away", info);
+    }
+  }
+
+  /** Coff-fi takes playback back (resume, a new song): its own track shows again. */
+  function endAway() {
+    if (!away) return;
+    away = null;
+    send("away", { active: false });
+  }
+
+  function ended(why, s) {
+    clearTimeout(endTimer);
     const uri = target.uri;
+    // Logged only when Spotify moved on by itself: that shouldn't happen any more.
+    if (why !== "finished") {
+      try {
+        const d = activeDevice;
+        send("diag", {
+          ended: why,
+          uri,
+          now: s && s.item && s.item.uri,
+          context: s && s.context && s.context.uri,
+          paused: s && s.isPaused,
+          device: d ? { name: d.name, isLocal: d.isLocal, type: d.type } : null,
+          connect: api.connect ? Object.getOwnPropertyNames(Object.getPrototypeOf(api.connect)).join(",") : "missing",
+        });
+      } catch (e) {}
+    }
     target = null;
     api.player.pause().catch(() => {});
     send("ended", { uri });
@@ -509,6 +690,12 @@
     },
     resume,
     seek,
+    // Play/pause/seek of what's playing while coff-fi has stepped aside (Listen Along etc.).
+    away: ({ action, position }) => {
+      if (action === "pause") return api.player.pause();
+      if (action === "resume") return api.player.resume();
+      if (action === "seek") return api.player.seekTo(Math.round((position || 0) * 1000));
+    },
     volume: ({ volume }) => api.playback.setVolume(Math.max(0, Math.min(1, volume))),
     search,
     searchAll,

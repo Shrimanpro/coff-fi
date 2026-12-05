@@ -76,6 +76,8 @@ export const api = {
 
   // Spotify: always this device's own web player (never forwarded to a controlled device).
   spotifyStatus: () => tauriInvoke<SpStatus>("spotify_status"),
+  /** Leave Listen Along / another device and resume coff-fi's own song. */
+  spotifyBack: () => tauriInvoke<void>("spotify_back"),
   spotifyShow: () => tauriInvoke<void>("spotify_show"),
   spotifyReset: () => tauriInvoke<void>("spotify_reset"),
   spotifySearch: (query: string, limit = 20) => tauriInvoke<SpTrack[]>("spotify_search", { query, limit }),

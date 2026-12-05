@@ -25,6 +25,11 @@
     failed = false;
     lyr = null;
     active = -1;
+    // Not a library song (a podcast heard via Listen Along): nothing to look up.
+    if (id < 0) {
+      loading = false;
+      return;
+    }
     try {
       const l = await api.lyrics(id, refresh);
       if (id === trackId) lyr = l;

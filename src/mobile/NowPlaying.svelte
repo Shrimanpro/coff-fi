@@ -11,8 +11,9 @@
   import { haptic } from "../lib/haptics";
   import { api, blurSrc, isRemote } from "../lib/ipc";
   import RemoteBadge from "../components/RemoteBadge.svelte";
+  import AwayBadge from "../components/AwayBadge.svelte";
   import { remote } from "../lib/remote.svelte";
-  import { anchors, conf, cycleRepeat, player, queue, setVolume, toast, toggleShuffle, volume } from "../lib/state.svelte";
+  import { anchors, conf, cycleRepeat, player, queue, setVolume, sp, toast, toggleShuffle, volume } from "../lib/state.svelte";
   import { goArtist, m, np, openSheet, stage, toggleFav, trackSheet } from "./nav.svelte";
   import Nightstand from "./Nightstand.svelte";
   import QueuePane from "./QueuePane.svelte";
@@ -276,7 +277,8 @@
       <div class="grab" role="presentation" onpointerdown={dragStart} onpointermove={dragMove} onpointerup={dragEnd} onpointercancel={dragEnd}>
         <button class="handle" aria-label="Close Now Playing" onclick={() => close()}></button>
       </div>
-      {#if remote.target || remote.controllers.length}<div class="where"><RemoteBadge tone="light" /></div>{/if}
+      {#if sp.away}<div class="where"><AwayBadge tone="light" /></div>
+      {:else if remote.target || remote.controllers.length}<div class="where"><RemoteBadge tone="light" /></div>{/if}
 
       {#if mode === "art"}
         <div class="art-area" role="presentation" onpointerdown={dragStart} onpointermove={dragMove} onpointerup={dragEnd} onpointercancel={dragEnd}>
