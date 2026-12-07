@@ -12,6 +12,7 @@ mod remote;
 mod settings;
 mod spotify;
 mod tv;
+mod window_drag;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -1331,6 +1332,10 @@ pub fn run() {
                 player.send(Cmd::ResumeAt { id: r.track, position: r.position });
             }
 
+            if let Some(w) = app.get_webview_window("main") {
+                window_drag::install(&w);
+            }
+
             #[cfg(windows)]
             let hwnd = app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize);
             #[cfg(not(windows))]
@@ -1424,6 +1429,7 @@ pub fn run() {
             spotify::spotify_event,
             spotify::spotify_status,
             spotify::spotify_back,
+            window_drag::window_drag_hover,
             spotify::spotify_show,
             spotify::spotify_reset,
             spotify::spotify_search,

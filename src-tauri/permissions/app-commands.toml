@@ -47,6 +47,7 @@ permissions = [
   "allow-spotify-event",
   "allow-spotify-status",
   "allow-spotify-back",
+  "allow-window-drag-hover",
   "allow-spotify-show",
   "allow-spotify-reset",
   "allow-spotify-search",

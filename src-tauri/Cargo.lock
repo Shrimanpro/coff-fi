@@ -625,6 +625,7 @@ name = "coff-fi"
 version = "0.8.0"
 dependencies = [
  "anyhow",
+ "block2",
  "cpal",
  "crossbeam-channel",
  "discord-rich-presence",

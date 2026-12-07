@@ -53,6 +53,8 @@ libc = "0.2.191"
 # iOS: puts the TV view's window on the AirPlay screen (src/tv.rs).
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = "0.6"
+# macOS: the event monitor that moves the window from the top bar (src/window_drag.rs).
+block2 = "0.6"
 
 # Apple platforms use the system's dns_sd (mDNSResponder); everything else does mDNS in Rust.
 [target.'cfg(not(target_vendor = "apple"))'.dependencies]

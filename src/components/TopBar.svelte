@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { remote as connect } from "../lib/remote.svelte";
-  import { conf, player, setTheme, setView, ui } from "../lib/state.svelte";
+  import { conf, player, setTheme, setView, toast, ui } from "../lib/state.svelte";
   import Icon from "./Icon.svelte";
   import Logo from "./Logo.svelte";
   import Search from "./Search.svelte";
@@ -35,12 +36,25 @@
 
   // The whole bar acts as a title bar (macOS has none with the overlay style):
   // press anywhere but a control to move the window, double-click to zoom.
+  const CONTROLS = "button, input, label, a, nav, .search, .srcbox, .palette, .scrim";
   function drag(e: MouseEvent) {
-    if (e.button !== 0 || (e.target as Element).closest("button, input, label, a, nav, .search, .srcbox, .palette, .scrim")) return;
+    if (e.button !== 0 || (e.target as Element).closest(CONTROLS)) return;
     e.preventDefault();
     const win = getCurrentWindow();
     if (e.detail === 2) win.toggleMaximize();
-    else win.startDragging();
+    // On macOS the move normally starts natively (below) and this press never reaches the page.
+    else win.startDragging().catch((x) => toast(`Couldn't move the window: ${x}`));
+  }
+
+  // macOS: a move requested from the page arrives after AppKit has finished with the click, so
+  // it ends at once. The native side starts it from the real mouse-down instead, and only needs
+  // to know whether the pointer is over an empty part of this bar (src-tauri/src/window_drag.rs).
+  let overBar = false;
+  function hover(el: EventTarget | null) {
+    const on = mac && el instanceof Element && !!el.closest("header.top") && !el.closest(CONTROLS);
+    if (on === overBar) return;
+    overBar = on;
+    invoke("window_drag_hover", { on }).catch(() => {});
   }
 
   // The bar now catches the pointer, so pass scrolling through to the page beneath it, except
@@ -62,7 +76,13 @@
   }
 </script>
 
-<svelte:window onmousedown={outside} onkeydown={onKey} />
+<svelte:window
+  onmousedown={outside}
+  onkeydown={onKey}
+  onmouseover={(e) => hover(e.target)}
+  onmouseout={(e) => !e.relatedTarget && hover(null)}
+  onblur={() => hover(null)}
+/>
 
 <!-- svelte-ignore a11y_no_static_element_interactions (mouse-only window dragging) -->
 <header class="top" class:mac onmousedown={drag} onwheel={wheel}>

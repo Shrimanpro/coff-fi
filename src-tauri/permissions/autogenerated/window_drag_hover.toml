@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-window-drag-hover"
+description = "Enables the window_drag_hover command without any pre-configured scope."
+commands.allow = ["window_drag_hover"]
+
+[[permission]]
+identifier = "deny-window-drag-hover"
+description = "Denies the window_drag_hover command without any pre-configured scope."
+commands.deny = ["window_drag_hover"]
