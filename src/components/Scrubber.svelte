@@ -2,7 +2,7 @@
   import { time } from "../lib/format";
   import { haptic } from "../lib/haptics";
   import { api } from "../lib/ipc";
-  import { conf, player, position } from "../lib/state.svelte";
+  import { msBetween, player, position } from "../lib/state.svelte";
   import { page } from "../lib/visibility.svelte";
 
   let {
@@ -19,38 +19,51 @@
   let drag = $state<number | null>(null);
   const dur = $derived(player.status.duration || player.track?.duration || 0);
 
-  // Progress is written straight into the DOM while playing — no reactive churn. It only
-  // updates as often as the bar can visibly move (about once per pixel, at most every frame),
-  // instead of on every frame of a 120 Hz display, and not at all while hidden (a closed
-  // sheet, the app in the background).
+  // Progress is written straight into the DOM while playing, with no reactive churn, and only as
+  // often as it visibly changes: once per device pixel of the bar or per second of the clock, and
+  // not at all while hidden (a closed sheet, the app in the background). A bar inside the glass
+  // mini player re-blurs its backdrop on every write, so a write per frame of a 144 Hz display
+  // added up.
+  let width = 0;
+  $effect(() => {
+    const ro = new ResizeObserver(() => (width = bar.clientWidth * devicePixelRatio));
+    ro.observe(bar);
+    return () => ro.disconnect();
+  });
+
   $effect(() => {
     const playing = player.status.playing;
     player.status.position;
-    const running = playing && drag === null && active && page.visible;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const dragging = drag;
+    const running = playing && dragging === null && active && page.visible;
     let raf = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let lastSec = -1;
+    let lastPx = -1;
     const tick = () => {
-      const p = drag ?? position();
-      if (fill) fill.style.transform = `scaleX(${dur ? Math.min(1, p / dur) : 0})`;
+      const p = dragging ?? position();
+      const frac = dur ? Math.min(1, p / dur) : 0;
+      const px = Math.round(frac * width);
+      if (px !== lastPx || !width) {
+        lastPx = px;
+        if (fill) fill.style.transform = `scaleX(${frac})`;
+      }
       const s = Math.floor(p);
       if (s !== lastSec) {
         lastSec = s;
         elapsed = p;
       }
       if (!running) return;
-      const px = bar?.clientWidth || 300;
-      const speed = conf.s?.speed ?? 1;
-      // Next pixel of progress, or the next whole second for the time labels.
-      const perPx = dur ? (dur / px / speed) * 1000 : 1000;
-      const toSec = ((lastSec + 1 - p) / speed) * 1000;
-      const wait = Math.max(16, Math.min(perPx, toSec + 5));
-      timer = setTimeout(() => (raf = requestAnimationFrame(tick)), wait);
+      // Next device pixel of progress, or the next whole second for the time labels.
+      const perPx = dur && width ? msBetween(0, dur / width) : 1000;
+      const wait = Math.min(perPx, msBetween(p, s + 1));
+      if (wait < 20) raf = requestAnimationFrame(tick);
+      else timer = setTimeout(tick, wait);
     };
     tick();
     return () => {
-      clearTimeout(timer);
       cancelAnimationFrame(raf);
+      clearTimeout(timer);
     };
   });
 

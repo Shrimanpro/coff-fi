@@ -178,6 +178,11 @@ export function position(): number {
   return Math.min(st.duration, st.position + ((performance.now() - player.at) / 1000) * speed);
 }
 
+/** Milliseconds of real time for playback to get from `from` to `to` (song seconds) at the current speed. */
+export function msBetween(from: number, to: number): number {
+  return ((to - from) / (conf.s?.speed ?? 1)) * 1000;
+}
+
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 export function toast(msg: string) {
   ui.toast = msg;
