@@ -283,6 +283,9 @@ impl Src {
 const EXT_NEXT: i64 = -2;
 /// How long the external player's state reports are ignored after commanding it.
 const EXT_SETTLE: Duration = Duration::from_millis(1500);
+/// How far (seconds) a report held during [`EXT_SETTLE`] may be from our own position and still
+/// be taken as the position.
+const HELD_POSITION_SLACK: f64 = 3.0;
 
 /// A track that's playing in the external (Spotify) player rather than through our output.
 struct Ext {
@@ -294,6 +297,9 @@ struct Ext {
     at: Instant,
     /// When we last commanded the external player; its reports lag behind for a moment.
     cmd_at: Instant,
+    /// The latest report that arrived while settling; applied once the settle time is over, so a
+    /// pause made in Spotify right after a command isn't lost.
+    held: Option<(f64, f64, bool)>,
 }
 
 struct Boundary {
@@ -397,6 +403,7 @@ impl Engine {
             while let Ok(c) = self.rx.try_recv() {
                 self.handle(c);
             }
+            self.apply_held_ext();
             if self.playing {
                 if self.ext.is_none() {
                     self.fill();
@@ -421,8 +428,8 @@ impl Engine {
     /// once it is half drained, notice a track boundary, or count a play. Commands still wake
     /// it immediately through the channel.
     fn wait(&self) -> Duration {
-        if self.ext.is_some() {
-            return Duration::from_millis(if self.playing { 250 } else { 5000 });
+        if let Some(e) = &self.ext {
+            return Duration::from_millis(if self.playing || e.held.is_some() { 250 } else { 5000 });
         }
         let Some(o) = &self.out else { return IDLE_WAIT };
         if !self.playing {
@@ -500,6 +507,27 @@ impl Engine {
         self.reopen_output();
         self.wd_at = Instant::now();
         self.publish(true);
+    }
+
+    /// Applies an external-player report that came in while it was settling.
+    fn apply_held_ext(&mut self) {
+        let expected = self.position();
+        let Some(e) = self.ext.as_mut() else { return };
+        if e.cmd_at.elapsed() <= EXT_SETTLE {
+            return;
+        }
+        if let Some((position, duration, playing)) = e.held.take() {
+            // This report came in while the last command was settling, so it may predate it:
+            // Spotify keeps reporting the old position for a moment after a seek. Its position
+            // only counts if it agrees with ours (the next report, after settling, applies as is);
+            // its play/pause state always does.
+            e.position = if (position - expected).abs() <= HELD_POSITION_SLACK { position } else { expected };
+            e.at = Instant::now();
+            if duration > 0.0 {
+                e.duration = duration;
+            }
+            self.playing = playing;
+        }
     }
 
     fn ensure_output(&mut self) -> Result<()> {
@@ -608,14 +636,11 @@ impl Engine {
             }
             Cmd::Background(on) => self.background = on,
             Cmd::ExtState { uri, position, duration, playing } => {
-                if let Some(e) = self.ext.as_mut().filter(|e| e.uri == uri && e.cmd_at.elapsed() > EXT_SETTLE) {
-                    e.position = position;
-                    e.at = Instant::now();
-                    if duration > 0.0 {
-                        e.duration = duration;
-                    }
-                    // Paused/resumed from the Spotify window itself.
-                    self.playing = playing;
+                if let Some(e) = self.ext.as_mut().filter(|e| e.uri == uri) {
+                    // Reports right after a command may still describe the old state; keep the
+                    // newest one and apply it once things have settled.
+                    e.held = Some((position, duration, playing));
+                    self.apply_held_ext();
                 }
             }
             Cmd::ExtEnded(uri) => {
@@ -707,7 +732,7 @@ impl Engine {
         self.ended = false;
         self.bounds.clear();
         let same = self.ext.as_ref().is_some_and(|e| e.id == id);
-        self.ext = Some(Ext { id, uri: uri.clone(), duration, position: start, at: Instant::now(), cmd_at: Instant::now() });
+        self.ext = Some(Ext { id, uri: uri.clone(), duration, position: start, at: Instant::now(), cmd_at: Instant::now(), held: None });
         if changed || start < 0.05 {
             self.counted = false;
         }
@@ -756,6 +781,7 @@ impl Engine {
             e.position = s;
             e.at = Instant::now();
             e.cmd_at = Instant::now();
+            e.held = None;
             (self.emit)(Event::External(ExtCmd::Seek(s)));
             return;
         }
@@ -774,6 +800,7 @@ impl Engine {
                 e.position = Self::ext_pos(e, self.playing);
                 e.at = Instant::now();
                 e.cmd_at = Instant::now();
+                e.held = None;
                 (self.emit)(Event::External(if on { ExtCmd::Resume } else { ExtCmd::Pause }));
             }
             self.playing = on;
