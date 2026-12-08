@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { eq } from "../lib/eq";
+
   let { size = 30, live = false }: { size?: number; live?: boolean } = $props();
   const uid = $props.id();
 
@@ -11,15 +13,35 @@
     [40.2, 18.7],
   ];
   const CUP = "M18 28.3H46V34A14 14 0 0 1 18 34Z";
+
+  // The steam is drawn as HTML bars over the SVG: SVG transforms can't run on the compositor, so
+  // animating them repainted the logo on every frame for as long as music played.
+  // Positions are in the SVG's viewBox units (8..56), turned into percentages of the box.
+  const VB = 48;
+  const pct = (v: number) => `${((v / VB) * 100).toFixed(3)}%`;
+  const STEAM_TOP = 11.4;
+  const BASE = 26.5;
 </script>
 
 <!-- The app icon redrawn without its tile: a cup whose steam is an equaliser, on a record-groove saucer. -->
-<svg width={size} height={size} viewBox="8 8 48 48" aria-label="Coff-fi" class="logo" class:live>
+<span class="logo" style:width="{size}px" style:height="{size}px">
+<span
+  class="steam-box"
+  style:top={pct(STEAM_TOP - 8)}
+  style:height={pct(BASE - STEAM_TOP)}
+  use:eq={{ playing: live, period: 1400, low: 0.4, rest: 0 }}
+>
+  {#each BARS as [x, top], i (i)}
+    <i
+      style:left={pct(x - 1.2 - 8)}
+      style:width={pct(2.4)}
+      style:height="{(((BASE - top) / (BASE - STEAM_TOP)) * 100).toFixed(3)}%"
+      style:background-size="100% {(((BASE - STEAM_TOP) / (BASE - top)) * 100).toFixed(3)}%"
+    ></i>
+  {/each}
+</span>
+<svg width={size} height={size} viewBox="8 8 48 48" aria-label="Coff-fi">
   <defs>
-    <linearGradient id="{uid}-steam" x1="0" y1="11" x2="0" y2="26.5" gradientUnits="userSpaceOnUse">
-      <stop offset="0" class="s-top" />
-      <stop offset="1" class="s-bottom" />
-    </linearGradient>
     <!-- Cuts the cup's highlight out of the bowl. -->
     <mask id="{uid}-cup" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
       <rect width="64" height="64" fill="#fff" />
@@ -32,11 +54,6 @@
     </mask>
   </defs>
 
-  <g fill="url(#{uid}-steam)">
-    {#each BARS as [x, top], i (i)}
-      <rect class="steam" style:animation-delay="{-i * 0.37}s" x={x - 1.2} y={top} width="2.4" height={26.5 - top} rx="1.2" />
-    {/each}
-  </g>
   <g class="ink">
     <g fill="none" stroke="currentColor" stroke-width="1.3" mask="url(#{uid}-rings)">
       <ellipse cx="32" cy="48" rx="20.5" ry="4.6" />
@@ -48,6 +65,7 @@
     </g>
   </g>
 </svg>
+</span>
 
 <style>
   /* Dark theme mirrors the icon (cream cup, amber steam); light theme inks it in the page's browns. */
@@ -62,30 +80,28 @@
     --steam-top: var(--accent);
     --steam-bottom: var(--accent-2);
   }
+  .logo {
+    position: relative;
+    display: inline-block;
+  }
+  .logo svg {
+    display: block;
+  }
   .ink {
     color: var(--logo-ink);
   }
-  .s-top {
-    stop-color: var(--steam-top);
+  /* Clipped at the cup's rim (y = 26.5): bars slide down into it rather than shrinking. */
+  .steam-box {
+    position: absolute;
+    left: 0;
+    right: 0;
+    overflow: hidden;
   }
-  .s-bottom {
-    stop-color: var(--steam-bottom);
-  }
-  .steam {
-    transform-box: fill-box;
-    transform-origin: bottom;
-  }
-  /* The steam only dances while music plays, so an idle app stays idle. */
-  .live .steam {
-    animation: rise 1.4s ease-in-out infinite;
-  }
-  @keyframes rise {
-    0%,
-    100% {
-      transform: scaleY(1);
-    }
-    50% {
-      transform: scaleY(0.6);
-    }
+  .steam-box i {
+    position: absolute;
+    bottom: 0;
+    border-radius: 999px 999px 0 0;
+    /* One gradient across the whole steam height, as on the icon. */
+    background: linear-gradient(var(--steam-top), var(--steam-bottom)) bottom / 100% 100% no-repeat;
   }
 </style>

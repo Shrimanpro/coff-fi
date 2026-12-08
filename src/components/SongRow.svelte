@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { eq } from "../lib/eq";
   import { time } from "../lib/format";
   import { player, trackMenu } from "../lib/state.svelte";
   import type { Track } from "../lib/types";
@@ -47,7 +48,7 @@
       <span class="num">{track.track_no ?? index + 1}</span>
     {/if}
     {#if current}
-      <span class="eq" class:paused={!player.status.playing}><i></i><i></i><i></i></span>
+      <span class="eq"><span class="bars" use:eq={player.status.playing}><i></i><i></i><i></i></span></span>
     {:else}
       <button class="hover-play" aria-label="Play" onclick={onplay}><Icon name="play" size={14} /></button>
     {/if}
@@ -132,38 +133,21 @@
     opacity: 1;
   }
   .eq {
-    display: flex;
-    gap: 2px;
-    align-items: flex-end;
-    justify-content: center;
-    padding-bottom: 12px;
     color: var(--accent);
   }
-  .eq i {
+  /* Bars slide inside a clipped box (see lib/eq.ts); the clip is the baseline they rise from. */
+  .bars {
+    display: flex;
+    gap: 2px;
+    height: 14px;
+    overflow: hidden;
+  }
+  .bars i {
     width: 3px;
     height: 14px;
     background: currentColor;
-    border-radius: 2px;
-    transform-origin: bottom;
-    animation: bounce 0.9s ease-in-out infinite;
-  }
-  .eq i:nth-child(2) {
-    animation-delay: -0.3s;
-  }
-  .eq i:nth-child(3) {
-    animation-delay: -0.6s;
-  }
-  .eq.paused i {
-    animation-play-state: paused;
-  }
-  @keyframes bounce {
-    0%,
-    100% {
-      transform: scaleY(0.3);
-    }
-    50% {
-      transform: scaleY(1);
-    }
+    border-radius: 1.5px;
+    transform: translateY(70%);
   }
   .title {
     font-weight: 550;
