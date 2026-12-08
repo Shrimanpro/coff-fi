@@ -3,6 +3,7 @@
   import { api, blurSrc } from "../lib/ipc";
   import { anchors, player, sp, ui } from "../lib/state.svelte";
   import AwayBadge from "./AwayBadge.svelte";
+  import Backdrop from "./Backdrop.svelte";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
   import Lyrics from "./Lyrics.svelte";
@@ -43,14 +44,24 @@
   }
 
   onMount(() => {
-    root.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 380, easing: EASE });
-    flip(false);
+    const fade = root.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 380, easing: EASE });
+    const a = flip(false);
     poke();
+    // Once we fully cover the window, the app underneath stops being composited (see app.css).
+    Promise.all([fade.finished, a?.finished]).then(
+      () => !closing && document.body.classList.add("fp-open"),
+      () => {},
+    );
+    return () => {
+      document.body.classList.remove("fp-open");
+      clearTimeout(idleTimer);
+    };
   });
 
   export async function close() {
     if (closing) return;
     closing = true;
+    document.body.classList.remove("fp-open");
     const a = flip(true);
     const fade = root.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 420, easing: EASE, fill: "forwards" });
     await (a ?? fade).finished.catch(() => {});
@@ -74,22 +85,12 @@
   $effect(() => {
     if (!t) ui.fullscreen = false;
   });
-
-  const c = (i: number, fb: string) => palette[i] ?? fb;
 </script>
 
 <svelte:window onkeydown={onKey} />
 
 <div class="full" class:idle bind:this={root} onmousemove={poke} role="dialog" aria-label="Now playing" tabindex="-1">
-  <div class="bg" class:still={!player.status.playing}>
-    {#if t?.cover}
-      <img src={blurSrc(t.cover)} alt="" />
-    {/if}
-    <div class="blob b1" style:background="radial-gradient(closest-side, {c(0, '#7a2e2e')}, transparent)"></div>
-    <div class="blob b2" style:background="radial-gradient(closest-side, {c(1, '#c8913a')}, transparent)"></div>
-    <div class="blob b3" style:background="radial-gradient(closest-side, {c(2, '#3a2a1e')}, transparent)"></div>
-    <div class="shade"></div>
-  </div>
+  <Backdrop src={t?.cover ? blurSrc(t.cover) : null} colors={palette} playing={player.status.playing} />
 
   <button class="close" title="Close (Esc)" onclick={close}><Icon name="chev-down" size={22} /></button>
   <div class="tvbtn"><TvButton placement="down" tone="light" /></div>
@@ -130,62 +131,6 @@
   .full.idle {
     cursor: none;
   }
-  .bg,
-  .bg img,
-  .shade {
-    position: absolute;
-    inset: 0;
-  }
-  .bg img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    transform: scale(1.3);
-    filter: blur(50px) saturate(1.5) brightness(0.85);
-  }
-  .blob {
-    position: absolute;
-    width: 75vmax;
-    height: 75vmax;
-    border-radius: 50%;
-    opacity: 0.65;
-    mix-blend-mode: soft-light;
-    animation: drift 38s ease-in-out infinite alternate;
-    will-change: transform;
-  }
-  .b1 {
-    left: -20vmax;
-    top: -25vmax;
-  }
-  .b2 {
-    right: -25vmax;
-    top: -10vmax;
-    animation-duration: 46s;
-    animation-delay: -12s;
-  }
-  .b3 {
-    left: 10vmax;
-    bottom: -35vmax;
-    animation-duration: 52s;
-    animation-delay: -25s;
-  }
-  .still .blob {
-    animation-play-state: paused;
-  }
-  @keyframes drift {
-    0% {
-      transform: translate(0, 0) scale(1) rotate(0deg);
-    }
-    50% {
-      transform: translate(12vmax, 8vmax) scale(1.15) rotate(40deg);
-    }
-    100% {
-      transform: translate(-8vmax, 14vmax) scale(0.95) rotate(-30deg);
-    }
-  }
-  .shade {
-    background: linear-gradient(90deg, rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0.3));
-  }
   .close {
     position: absolute;
     top: 22px;
@@ -197,8 +142,7 @@
     display: grid;
     place-items: center;
     color: rgba(255, 255, 255, 0.85);
-    background: rgba(255, 255, 255, 0.1);
-    backdrop-filter: blur(12px);
+    background: rgba(255, 255, 255, 0.14);
     transition: opacity 0.4s var(--ease), background-color 0.2s;
   }
   .close:hover {
@@ -264,8 +208,7 @@
     right: 24px;
     z-index: 2;
     border-radius: 50%;
-    background: rgba(255, 255, 255, 0.1);
-    backdrop-filter: blur(12px);
+    background: rgba(255, 255, 255, 0.14);
     transition: opacity 0.4s var(--ease);
   }
   .idle .controls,
