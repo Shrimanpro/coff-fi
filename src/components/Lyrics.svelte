@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { api } from "../lib/ipc";
-  import { player, position } from "../lib/state.svelte";
+  import { msBetween, player, position } from "../lib/state.svelte";
   import type { Lyrics } from "../lib/types";
   import { page } from "../lib/visibility.svelte";
 
@@ -88,12 +89,14 @@
     return ans;
   }
 
-  // Drive highlighting with rAF; only the active line's words are touched each frame.
+  // Drive highlighting with rAF while a word-synced line is active (only its words are touched each
+  // frame). Line-synced lyrics only need to wake up when the next line starts.
   $effect(() => {
     if (!synced) return;
     const playing = player.status.playing && shown && page.visible;
     player.status.position;
     let raf = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let words: { el: HTMLElement; chars: HTMLElement[] }[] = [];
     let wordsFor = -1;
     const tick = () => {
@@ -125,34 +128,92 @@
           }
         });
       }
-      if (playing) raf = requestAnimationFrame(tick);
+      if (!playing || !lyr) return;
+      if (i >= 0 && lyr.lines[i].words.length) raf = requestAnimationFrame(tick);
+      else {
+        const next = lyr.lines[i + 1];
+        if (next) timer = setTimeout(tick, Math.max(16, msBetween(t, next.start)));
+      }
     };
     tick();
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(timer);
+    };
   });
 
-  let vh = $state(0);
-  // Keep the active line at ~30% of the viewport height.
+  // The whole sheet moves as one layer (.lines); only the lines just below the active one get a
+  // short extra "follow" animation, so a scroll changes a single transform.
+  let size = $state(0);
+  let dragging = $state(false);
+
+  // Re-centre when the viewport changes size (window resize, maximize, fullscreen, first layout).
   $effect(() => {
-    vh;
+    if (!viewport) return;
+    const ro = new ResizeObserver(() => (size = viewport.clientHeight));
+    ro.observe(viewport);
+    return () => ro.disconnect();
+  });
+
+  /** Shift that puts line `el` at ~30% of the viewport height. */
+  const target = (el: HTMLElement) => size * 0.3 - (el.offsetTop + el.offsetHeight / 2);
+
+  function clampShift(v: number) {
+    const first = lineEls[0];
+    const last = lineEls[(lyr?.lines.length ?? 0) - 1];
+    if (!first || !last) return v;
+    return Math.min(target(first), Math.max(target(last), v));
+  }
+
+  let prevActive = -1;
+  $effect(() => {
+    size;
     const el = lineEls[active] ?? lineEls[0];
     if (!synced || !el || !viewport || manual) return;
-    shift = viewport.clientHeight * 0.3 - (el.offsetTop + el.offsetHeight / 2);
+    const next = target(el);
+    const moved = next - untrack(() => shift);
+    // A gentle spring: lines below the newly active one trail behind a little, then settle.
+    if (active !== prevActive && prevActive >= 0 && moved < 0 && moved > -size) {
+      for (let d = 1; d <= 8; d++) {
+        const line = lineEls[active + d];
+        if (!line) break;
+        const lag = -moved * Math.min(0.2 * d, 0.8);
+        const delay = d * 35;
+        line.animate(
+          [
+            { transform: "translateY(0)" },
+            { transform: `translateY(${lag}px)`, offset: delay / (750 + delay) },
+            { transform: "translateY(0)" },
+          ],
+          { duration: 750 + delay, easing: "cubic-bezier(0.2, 0.9, 0.25, 1)" },
+        );
+      }
+    }
+    prevActive = active;
+    shift = next;
   });
+
+  function browse(dy: number) {
+    manual = true;
+    shift = clampShift(shift + dy);
+    clearTimeout(manualTimer);
+    manualTimer = setTimeout(() => (manual = false), 2500);
+  }
 
   function wheel(e: WheelEvent) {
     if (!synced) return;
     e.preventDefault();
-    manual = true;
-    shift -= e.deltaY;
-    clearTimeout(manualTimer);
-    manualTimer = setTimeout(() => (manual = false), 2500);
+    // Mice report lines or pages on some Windows setups; touchpads report pixels.
+    const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? size : 1;
+    browse(-e.deltaY * unit);
   }
 
   // Touch: dragging the lyric sheet browses it, like the wheel on desktop.
   let touchY: number | null = null;
   function touchStart(e: TouchEvent) {
-    if (synced) touchY = e.touches[0].clientY;
+    if (!synced) return;
+    touchY = e.touches[0].clientY;
+    dragging = true;
   }
   function touchMove(e: TouchEvent) {
     if (!synced || touchY == null) return;
@@ -160,10 +221,11 @@
     const dy = y - touchY;
     touchY = y;
     if (Math.abs(dy) < 0.5) return;
-    manual = true;
-    shift += dy;
-    clearTimeout(manualTimer);
-    manualTimer = setTimeout(() => (manual = false), 2500);
+    browse(dy);
+  }
+  function touchEnd() {
+    touchY = null;
+    dragging = false;
   }
 
   function seek(i: number) {
@@ -172,20 +234,13 @@
     api.cmd("seek", lyr.lines[i].start);
   }
 
-  const style = (i: number) => {
-    const d = i - active;
-    const dist = Math.abs(d);
-    // Lines below the active one follow with a slight stagger, like a gentle spring.
-    const delay = d > 0 ? Math.min(d, 8) * 35 : 0;
-    const blur = manual ? 0 : Math.min(dist, 4) * 0.7;
-    return `transform: translateY(${shift}px); transition-delay: ${delay}ms; filter: ${blur ? `blur(${blur}px)` : "none"}`;
-  };
+  // Depth: lines further from the active one fade a little (a per-line blur used to do this, but a
+  // filter on every line was the main source of flicker and CPU load in WebView2).
+  const fade = (i: number) => (1 - Math.min(Math.abs(i - active), 4) * 0.13).toFixed(2);
 </script>
 
-<svelte:window onresize={() => (vh = window.innerHeight)} />
-
 <div class="wrap">
-<div class="lyrics" role="presentation" class:synced class:manual bind:this={viewport} onwheel={wheel} ontouchstart={touchStart} ontouchmove={touchMove} ontouchend={() => (touchY = null)}>
+<div class="lyrics" role="presentation" class:synced class:manual class:dragging bind:this={viewport} onwheel={wheel} ontouchstart={touchStart} ontouchmove={touchMove} ontouchend={touchEnd} ontouchcancel={touchEnd}>
   {#if loading}
     <div class="msg"><span class="dots"><i></i><i></i><i></i></span></div>
   {:else if !lyr}
@@ -196,7 +251,7 @@
   {:else if lyr.lines.length === 0}
     <div class="msg"><p>Instrumental</p></div>
   {:else}
-    <div class="lines">
+    <div class="lines" style:transform={synced ? `translate3d(0, ${shift}px, 0)` : null}>
       {#each lyr.lines as line, i (i)}
         <div
           class="line"
@@ -205,7 +260,7 @@
           class:past={synced && i < active}
           class:gap={!line.text}
           class:words={line.words.length > 0}
-          style={synced ? style(i) : ""}
+          style:--fade={synced ? fade(i) : null}
           bind:this={lineEls[i]}
           role="button"
           tabindex="-1"
@@ -253,7 +308,20 @@
     padding-top: 10vh;
   }
   .lines {
+    position: relative;
     padding-right: 8%;
+  }
+  .synced .lines {
+    will-change: transform;
+    transition: transform 0.75s cubic-bezier(0.2, 0.9, 0.25, 1);
+  }
+  /* Browsing by hand: follow the wheel closely, and the finger exactly. */
+  .synced.manual .lines {
+    transition-duration: 0.22s;
+    transition-timing-function: var(--ease);
+  }
+  .synced.dragging .lines {
+    transition: none;
   }
   .line {
     font-size: clamp(24px, 2.6vw, 38px);
@@ -264,17 +332,19 @@
     margin-left: -14px;
     border-radius: 14px;
     color: rgba(255, 255, 255, 0.36);
+    opacity: var(--fade, 1);
     transition:
-      transform 0.75s cubic-bezier(0.2, 0.9, 0.25, 1),
       color 0.45s var(--ease),
-      filter 0.45s var(--ease),
-      opacity 0.45s var(--ease);
-    will-change: transform;
+      opacity 0.45s var(--ease),
+      background-color 0.2s;
     cursor: pointer;
   }
   .synced .line:hover {
     background: rgba(255, 255, 255, 0.06);
-    filter: none !important;
+    opacity: 1;
+  }
+  .manual .line:not(.past) {
+    opacity: 1;
   }
   .line.bg {
     font-size: clamp(16px, 1.6vw, 22px);
@@ -311,7 +381,8 @@
   /* Held notes: the word swells and glows while the note is sustained, letters ripple upward. */
   .line.active .w.held {
     transform: translateY(calc(var(--lift) * -0.06em)) scale(calc(1 + var(--g) * 0.07));
-    filter: drop-shadow(0 0 calc(var(--g) * 14px) rgba(255, 255, 255, calc(var(--g) * 0.55)));
+    /* text-shadow, not filter: drop-shadow: filters over background-clip:text flicker in WebView2. */
+    text-shadow: 0 0 calc(var(--g) * 14px) rgba(255, 255, 255, calc(var(--g) * 0.45));
     transition: none;
   }
   .line.active .c {
