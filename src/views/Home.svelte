@@ -169,8 +169,11 @@
     grid-template-columns: none;
     grid-auto-columns: 168px;
     overflow-x: auto;
-    padding: 6px 4px 14px;
-    margin: -6px -4px 0;
+    /* Room for the hover lift and the tile shadow, which a scroll container clips on every side.
+       Negative margins keep the tiles where they were. */
+    padding: 14px 20px 30px;
+    margin: -14px -20px -16px;
+    scroll-padding-inline: 20px;
     scroll-snap-type: x proximity;
   }
   .grid.small.shelf {

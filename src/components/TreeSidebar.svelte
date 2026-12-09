@@ -64,6 +64,15 @@
     roots.forEach((r) => walk(r, 0));
     return out;
   });
+
+  // Rescan spinner: when scanning ends it completes its turn instead of snapping back to 0°.
+  let rescanBtn = $state<HTMLButtonElement>();
+  $effect(() => {
+    const icon = rescanBtn?.querySelector("svg");
+    if (!ui.scanning || !icon) return;
+    const a = icon.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }], { duration: 1000, iterations: Infinity });
+    return () => a.effect?.updateTiming({ iterations: Math.floor(Number(a.currentTime ?? 0) / 1000) + 1 });
+  });
 </script>
 
 <div class="head">
@@ -71,7 +80,7 @@
     <span class="eyebrow">Library</span>
     <h3>Folders</h3>
   </div>
-  <button class="icon-btn" class:spin={ui.scanning} title="Rescan library" onclick={() => api.rescan()}><Icon name="refresh" size={16} /></button>
+  <button class="icon-btn" bind:this={rescanBtn} title="Rescan library" onclick={() => api.rescan()}><Icon name="refresh" size={16} /></button>
 </div>
 
 <div class="body" bind:this={body}>
@@ -173,13 +182,5 @@
   .hint {
     color: var(--text-3);
     padding: 12px;
-  }
-  .spin :global(svg) {
-    animation: spin 1s linear infinite;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
   }
 </style>

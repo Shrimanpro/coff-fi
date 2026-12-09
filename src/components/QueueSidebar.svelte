@@ -51,7 +51,11 @@
   $effect(() => {
     const pos = queue.pos;
     playingId;
-    if (body) body.scrollTop = Math.max(0, pos * 54 - 120);
+    if (!body) return;
+    const top = Math.max(0, pos * 54 - 120);
+    // Glide when the panel is showing; jump while it's hidden (nobody sees it).
+    const visible = body.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) ?? true;
+    body.scrollTo({ top, behavior: visible ? "smooth" : "instant" });
   });
 
   const items = $derived(queue.tracks.map((t, i) => ({ t, i })));

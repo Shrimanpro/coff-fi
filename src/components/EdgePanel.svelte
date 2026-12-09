@@ -35,20 +35,29 @@
     flex-direction: column;
     overflow: hidden;
     opacity: 0;
+    /* Closed panels are hidden once they've slid out, so their glass blur isn't composited (and
+       re-blurred) while they're off screen. No spring here: it overshot past the window edge. */
+    visibility: hidden;
     transition:
-      transform 0.5s var(--spring),
-      opacity 0.3s var(--ease);
+      transform 0.42s var(--ease),
+      opacity 0.3s var(--ease),
+      visibility 0s linear 0.42s;
   }
   .left {
     left: 14px;
-    transform: translateX(calc(-100% - 30px)) scale(0.98);
+    transform: translate3d(calc(-100% - 30px), 0, 0);
   }
   .right {
     right: 14px;
-    transform: translateX(calc(100% + 30px)) scale(0.98);
+    transform: translate3d(calc(100% + 30px), 0, 0);
   }
   .open {
     transform: none;
     opacity: 1;
+    visibility: visible;
+    transition:
+      transform 0.42s var(--ease),
+      opacity 0.25s var(--ease),
+      visibility 0s;
   }
 </style>
