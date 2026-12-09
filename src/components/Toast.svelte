@@ -19,9 +19,11 @@
     border-radius: 999px;
     background: var(--glass-strong);
     font-size: 13px;
-    transition: bottom 0.4s var(--spring);
+    /* Lifted with `translate` (no re-layout), clear of the mini player even when it's expanded
+       (its top edge is 126px up). */
+    transition: translate 0.4s var(--ease);
   }
   .toast.lifted {
-    bottom: 104px;
+    translate: -50% -112px;
   }
 </style>

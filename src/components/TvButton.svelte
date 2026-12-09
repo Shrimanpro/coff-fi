@@ -3,6 +3,7 @@
   // For an Apple TV that means AirPlay with "Use As Separate Display", which macOS only lets the
   // user start, so the popover walks through it. See src-tauri/src/tv.rs.
   import { onMount } from "svelte";
+  import { fade } from "svelte/transition";
   import { toast } from "../lib/state.svelte";
   import { openDisplaySettings, setTv, tv, watchTv } from "../lib/tv.svelte";
   import Icon from "./Icon.svelte";
@@ -49,7 +50,7 @@
 
 <svelte:window onmousedown={outside} onkeydown={(e) => open && e.key === "Escape" && (e.stopPropagation(), (open = false))} />
 
-<button bind:this={btn} class="icon-btn" class:on={tv.on} class:light={tone === "light"} title={label} aria-label={label} aria-expanded={open} onclick={toggleOpen}>
+<button bind:this={btn} class="icon-btn" class:tv-open={open} class:on={tv.on} class:light={tone === "light"} title={label} aria-label={label} aria-expanded={open} onclick={toggleOpen}>
   <Icon name="airplay" />
 </button>
 
@@ -63,6 +64,7 @@
     style:top="{pos.y}px"
     role="dialog"
     aria-label="Show on TV"
+    out:fade={{ duration: 140 }}
   >
     <div class="head">
       <span class="ic"><Icon name="airplay" size={18} /></span>
@@ -131,16 +133,17 @@
     transform: translate(-50%, -100%);
     animation-name: rise;
   }
+  /* `translate` (not margin) so the entrance doesn't re-lay out; it composes with `transform`. */
   @keyframes drop {
     from {
       opacity: 0;
-      margin-top: -6px;
+      translate: 0 -6px;
     }
   }
   @keyframes rise {
     from {
       opacity: 0;
-      margin-top: 6px;
+      translate: 0 6px;
     }
   }
   .head {

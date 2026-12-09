@@ -1,5 +1,6 @@
 <script lang="ts">
   // Pick where music plays: this device or another Coff-fi on the network.
+  import { fade, fly } from "svelte/transition";
   import { haptic } from "../lib/haptics";
   import { deviceKind, remote } from "../lib/remote.svelte";
   import { controlDevice, ui } from "../lib/state.svelte";
@@ -41,8 +42,8 @@
 
 {#if remote.picker}
   <!-- Not ".scrim": mobile.css lifts every .scrim to z-index 150 for the settings sheet. -->
-  <div class="pick-scrim" role="presentation" onclick={() => remote.connecting === null && (remote.picker = false)}></div>
-  <div class="picker" class:ios role="dialog" aria-label="Choose a device">
+  <div class="pick-scrim" role="presentation" onclick={() => remote.connecting === null && (remote.picker = false)} transition:fade={{ duration: 220 }}></div>
+  <div class="picker" class:ios role="dialog" aria-label="Choose a device" out:fly={{ y: 16, duration: 200 }}>
     <div class="head">
       <h3>Play on</h3>
       <button class="close icon-btn" aria-label="Close" onclick={() => (remote.picker = false)}><Icon name="close" size={16} /></button>

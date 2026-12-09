@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import { fade } from "svelte/transition";
   import { api } from "../lib/ipc";
   import {
     clicks,
@@ -37,6 +38,7 @@
   let pinput = $state<HTMLInputElement>();
   let pfield = $state<HTMLElement>();
   let pbox = $state<HTMLElement>();
+  let scrim = $state<HTMLElement>();
   let query = $state("");
   let focused = $state(false);
   let res = $state<SearchResults | null>(null);
@@ -243,17 +245,21 @@
     if (!ui.palette || closing) return;
     closing = true;
     const k = fromField();
-    const anims = [pbox?.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, easing: EASE, fill: "forwards" })];
+    const anims = [
+      pbox?.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, easing: EASE, fill: "forwards" }),
+      scrim?.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, easing: EASE, fill: "forwards" }),
+    ];
     if (k) anims.push(pfield?.animate([{ transform: "none", opacity: 1 }, k], { duration: 320, easing: EASE, fill: "forwards" }));
     await Promise.all(anims.map((a) => a?.finished.catch(() => {})));
     ui.palette = false;
     closing = false;
   }
 
-  function done() {
-    query = "";
+  async function done() {
     input?.blur();
-    if (ui.palette) closePalette();
+    // Clear after the palette has faded out, or its results collapse mid-fade.
+    if (ui.palette) await closePalette();
+    query = "";
   }
 
   // ---- actions ----
@@ -358,19 +364,19 @@
       onblur={() => (focused = false)}
       onkeydown={onKey}
     />
-    {#if !query && !focused}<kbd>{mac ? "⌘" : "Ctrl"} K</kbd>{/if}
+    <kbd class:gone={!!query || focused}>{mac ? "⌘" : "Ctrl"} K</kbd>
   </label>
 
   {#if dropdown}
     <!-- mousedown keeps focus in the input so the panel stays open while clicking -->
-    <div class="panel" role="listbox" tabindex="-1" onmousedown={(e) => e.preventDefault()}>
+    <div class="panel" role="listbox" tabindex="-1" onmousedown={(e) => e.preventDefault()} out:fade={{ duration: 120 }}>
       {@render results()}
     </div>
   {/if}
 </div>
 
 {#if ui.palette}
-  <div class="scrim" role="presentation" onclick={closePalette}></div>
+  <div class="scrim" bind:this={scrim} role="presentation" onclick={closePalette}></div>
   <div class="palette" role="dialog" aria-label="Search">
     <label class="pfield" bind:this={pfield}>
       <Icon name="search" size={20} />
@@ -415,7 +421,8 @@
     border-radius: 999px;
     color: var(--text-2);
     cursor: text;
-    transition: width 0.4s var(--spring);
+    /* No spring: overshooting the width nudged the centre switch in the top bar. */
+    transition: width 0.35s var(--ease);
   }
   .focused .field {
     width: 300px;
@@ -445,6 +452,12 @@
   }
   input::placeholder {
     color: var(--text-3);
+  }
+  .field kbd {
+    transition: opacity 0.2s var(--ease);
+  }
+  .field kbd.gone {
+    opacity: 0;
   }
   kbd {
     font-family: inherit;

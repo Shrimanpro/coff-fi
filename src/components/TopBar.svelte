@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { fade } from "svelte/transition";
   import { remote as connect } from "../lib/remote.svelte";
   import { conf, player, setTheme, setView, toast, ui } from "../lib/state.svelte";
   import Icon from "./Icon.svelte";
@@ -74,6 +75,19 @@
     ui.spStack = [];
     ui.spTab = t;
   }
+
+  // "Connecting…" pulse. Driven from script so that when connecting ends the pulse finishes its
+  // current breath instead of snapping back to full opacity.
+  let pickerBtn = $state<HTMLButtonElement>();
+  $effect(() => {
+    if (!ui.switching || !pickerBtn) return;
+    const PULSE = 1200;
+    const a = pickerBtn.animate([{ opacity: 1 }, { opacity: 0.45 }, { opacity: 1 }], { duration: PULSE, iterations: Infinity, easing: "ease-in-out" });
+    return () => {
+      const t = Number(a.currentTime ?? 0);
+      a.effect?.updateTiming({ iterations: Math.floor(t / PULSE) + 1 });
+    };
+  });
 </script>
 
 <svelte:window
@@ -100,19 +114,17 @@
     </button>
   </div>
 
-  {#if ui.spotify}
-    <nav class="seg glass">
-      <span class="thumb" class:right={ui.spTab === "playlists"}></span>
+  <!-- One nav for both sources, so switching slides the thumb instead of rebuilding the control. -->
+  <nav class="seg glass">
+    <span class="thumb" class:right={ui.spotify ? ui.spTab === "playlists" : view === "directory"}></span>
+    {#if ui.spotify}
       <button class:on={ui.spTab === "liked"} onclick={() => spGo("liked")}>Liked Songs</button>
       <button class:on={ui.spTab === "playlists"} onclick={() => spGo("playlists")}>Playlists</button>
-    </nav>
-  {:else}
-    <nav class="seg glass">
-      <span class="thumb" class:right={view === "directory"}></span>
+    {:else}
       <button class:on={view === "home"} onclick={() => go("home")}>Home</button>
       <button class:on={view === "directory"} onclick={() => go("directory")}>Directory</button>
-    </nav>
-  {/if}
+    {/if}
+  </nav>
 
   <div class="right">
     <Search />
@@ -124,6 +136,7 @@
   <button class="source glass dev-btn" title="Play on another device" aria-label="Play on…" onclick={() => (connect.picker = true)}><Icon name="devices" size={16} /></button>
   <div class="srcbox" bind:this={srcBox}>
     <button
+      bind:this={pickerBtn}
       class="source glass picker"
       class:busy={ui.switching}
       disabled={ui.switching}
@@ -137,7 +150,7 @@
       <span class="chev" class:up={menuOpen}><Icon name="chev-down" size={14} /></span>
     </button>
     {#if menuOpen}
-      <div class="srcmenu" role="listbox" aria-label="Source">
+      <div class="srcmenu" role="listbox" aria-label="Source" out:fade={{ duration: 120 }}>
         {#each SOURCES as s (s.id)}
           <button role="option" aria-selected={source === s.id} class:on={source === s.id} onclick={() => pick(s.id)}>
             <span class="mi"><Icon name={s.icon} size={17} /></span>
@@ -239,7 +252,8 @@
     border-radius: 999px;
     background: var(--active);
     box-shadow: inset 0 1px 0 var(--glass-hi);
-    transition: transform 0.45s var(--spring);
+    /* No spring: its overshoot pushed the thumb past the padding onto the pill's edge. */
+    transition: transform 0.4s var(--ease);
   }
   .thumb.right {
     transform: translateX(100%);
@@ -279,7 +293,6 @@
   }
   .picker:disabled {
     cursor: progress;
-    animation: pulse 1.2s ease-in-out infinite;
   }
   .chev {
     display: grid;
@@ -288,11 +301,6 @@
   }
   .chev.up {
     transform: rotate(180deg);
-  }
-  @keyframes pulse {
-    50% {
-      opacity: 0.45;
-    }
   }
   .srcmenu {
     position: absolute;
