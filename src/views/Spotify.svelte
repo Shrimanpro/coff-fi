@@ -145,7 +145,7 @@
     {#if error}
       <p class="hint">{error}</p>
     {:else if rows.length}
-      <VirtualList items={rows} rowHeight={56} {scroller}>
+      <VirtualList items={rows} rowHeight={56} {scroller} key={(t) => t.path}>
         {#snippet row(t, i)}
           <SongRow track={t} index={i} onplay={() => spotifyPlay(tracks, i, title)} onmenu={(e) => spotifyMenu(e, tracks[i])} onalbum={albumOf(tracks[i])} />
         {/snippet}

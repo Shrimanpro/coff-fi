@@ -7,7 +7,17 @@
     scroller,
     row,
     overscan = 8,
-  }: { items: T[]; rowHeight: number; scroller: HTMLElement | null | undefined; row: Snippet<[T, number]>; overscan?: number } = $props();
+    key,
+  }: {
+    items: T[];
+    rowHeight: number;
+    scroller: HTMLElement | null | undefined;
+    row: Snippet<[T, number]>;
+    overscan?: number;
+    /** Identity of an item. Without it rows are keyed by position, so when the list changes each
+     *  row's DOM is handed another item (covers flash, transitions run on the wrong rows). */
+    key?: (item: T) => string | number;
+  } = $props();
 
   let el: HTMLDivElement;
   let start = $state(0);
@@ -35,12 +45,23 @@
     };
   });
 
-  const visible = $derived(items.slice(start, Math.max(start, end)));
+  const visible = $derived.by((): { item: T; k: string | number }[] => {
+    const slice = items.slice(start, Math.max(start, end));
+    if (!key) return slice.map((item, i) => ({ item, k: start + i }));
+    // The same item may appear twice (a song queued twice): number the repeats.
+    const seen = new Map<string | number, number>();
+    return slice.map((item) => {
+      const base = key(item);
+      const n = seen.get(base) ?? 0;
+      seen.set(base, n + 1);
+      return { item, k: n ? `${base}#${n}` : base };
+    });
+  });
 </script>
 
 <div bind:this={el} class="vlist" style:height="{items.length * rowHeight}px">
   <div class="win" style:transform="translateY({start * rowHeight}px)">
-    {#each visible as item, i (start + i)}
+    {#each visible as { item, k }, i (k)}
       {@render row(item, start + i)}
     {/each}
   </div>
@@ -50,6 +71,10 @@
   .vlist {
     position: relative;
     contain: strict;
+    /* Scroll anchoring: as rows are swapped inside the moved window, Chromium thinks the content
+       shifted and "corrects" the scroll position, which jumped long lists back up and kept them
+       from reaching the bottom. The list keeps its own place. */
+    overflow-anchor: none;
     width: 100%;
   }
   .win {

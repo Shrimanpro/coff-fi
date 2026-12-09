@@ -102,7 +102,7 @@
         <h2>Songs</h2>
         <span class="count">{data.tracks.length}</span>
       </div>
-      <VirtualList items={data.tracks} rowHeight={56} {scroller}>
+      <VirtualList items={data.tracks} rowHeight={56} {scroller} key={(t) => t.id}>
         {#snippet row(t, i)}
           <SongRow track={t} index={i} onplay={() => data && playTracks(data.tracks, i, data.name)} />
         {/snippet}

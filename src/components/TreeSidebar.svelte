@@ -87,7 +87,7 @@
   {#if roots.length === 0}
     <p class="hint">Add a music folder in Settings.</p>
   {/if}
-  <VirtualList items={rows} rowHeight={32} scroller={body}>
+  <VirtualList items={rows} rowHeight={32} scroller={body} key={(r) => (r.kind === "folder" ? `f:${r.tile.id}` : `t:${r.folder}:${r.track.id}`)}>
     {#snippet row(r: Row)}
       {#if r.kind === "folder"}
         <div

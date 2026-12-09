@@ -54,7 +54,7 @@
     </header>
     {#if data.tracks.length}
       <div bind:this={listEl}></div>
-      <VirtualList items={data.tracks} rowHeight={56} {scroller}>
+      <VirtualList items={data.tracks} rowHeight={56} {scroller} key={(t) => t.id}>
         {#snippet row(t, i)}
           <SongRow track={t} index={i} showArt={!isAlbum} showAlbum={!isAlbum} flash={t.id === flashId} onplay={() => data && playTracks(data.tracks, i, data.title)} />
         {/snippet}

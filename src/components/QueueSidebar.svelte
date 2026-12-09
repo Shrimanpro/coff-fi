@@ -104,7 +104,7 @@
     {#if queue.tracks.length === 0}
       <p class="hint">The queue is empty. Right-click anything and choose “Add to queue”.</p>
     {/if}
-    <VirtualList {items} rowHeight={54} scroller={body}>
+    <VirtualList {items} rowHeight={54} scroller={body} key={(x) => x.t.id}>
       {#snippet row({ t, i }: { t: Track; i: number })}
         <div
           class="row"
