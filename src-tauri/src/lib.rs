@@ -1389,6 +1389,13 @@ pub fn run() {
             }
             Ok(())
         })
+        // Closing the main window quits the app. Without this the hidden Spotify web player
+        // (which only hides on close) or the TV window keeps the process, and playback, alive.
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                window.app_handle().exit(0);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             get_settings,
             set_settings,
