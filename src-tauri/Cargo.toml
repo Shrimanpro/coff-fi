@@ -1,6 +1,6 @@
 [package]
 name = "coff-fi"
-version = "0.8.0"
+version = "1.0.0"
 edition = "2021"
 description = "Coff-fi — a cosy local music player"
 

@@ -622,7 +622,7 @@ dependencies = [
 
 [[package]]
 name = "coff-fi"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "block2",
