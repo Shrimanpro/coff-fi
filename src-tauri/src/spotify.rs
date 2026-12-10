@@ -15,7 +15,7 @@
 //! engine recognises those paths and plays them in "external" mode (see `audio::ExtCmd`).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, LazyLock, OnceLock};
 use std::time::Duration;
 
@@ -43,6 +43,8 @@ const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/60
 /// The ad blocker defines `window.__coffiAdblock` and waits; the bridge starts it on request.
 const BRIDGE: &str = concat!(include_str!("../../spotify-bridge/adblock.js"), "\n", include_str!("../../spotify-bridge/bridge.js"));
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a request waits for a just-started (or reloading) web player to report in.
+const READY_WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SpTrack {
@@ -231,19 +233,41 @@ pub fn away_position() -> Option<f64> {
     AWAY.lock().as_ref().map(|a| a.position)
 }
 
+/// Where the web player is: not loaded yet (or reloading), loaded but signed out, or usable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Phase {
+    Loading,
+    SignedOut,
+    Ready,
+}
+
 #[derive(Default)]
 struct Ctl {
     pending: Mutex<HashMap<u64, mpsc::Sender<Result<Value, String>>>>,
     next_id: AtomicU64,
-    ready: AtomicBool,
-    logged_in: AtomicBool,
+    phase: AtomicU8,
     ad: AtomicBool,
+}
+
+impl Ctl {
+    fn phase(&self) -> Phase {
+        match self.phase.load(Ordering::Acquire) {
+            2 => Phase::Ready,
+            1 => Phase::SignedOut,
+            _ => Phase::Loading,
+        }
+    }
+    fn set_phase(&self, p: Phase) {
+        self.phase.store(p as u8, Ordering::Release);
+    }
 }
 
 static CTL: LazyLock<Ctl> = LazyLock::new(Ctl::default);
 
 fn status() -> SpStatus {
-    SpStatus { ready: CTL.ready.load(Ordering::Acquire), logged_in: CTL.logged_in.load(Ordering::Acquire), ad: CTL.ad.load(Ordering::Acquire), away: AWAY.lock().clone() }
+    let ready = CTL.phase() == Phase::Ready;
+    SpStatus { ready, logged_in: ready, ad: CTL.ad.load(Ordering::Acquire), away: AWAY.lock().clone() }
 }
 
 // ---------- window ----------
@@ -282,6 +306,43 @@ pub fn open_window(app: &AppHandle, visible: bool) -> tauri::Result<()> {
         }
     });
     Ok(())
+}
+
+/// Settings key, set once the web player has been signed in: it then starts at launch.
+const SIGNED_IN_BEFORE: &str = "spotify_signed_in";
+
+/// At launch, starts the web player for someone who has signed in to it before: it has to run to
+/// notice Listen Along or another device taking over. It's a whole second browser, so everyone
+/// else starts it by using Spotify (see [`ensure_window`]).
+#[cfg(desktop)]
+pub fn init(app: &AppHandle) {
+    let visible = std::env::var("COFFI_SPOTIFY_VISIBLE").is_ok();
+    let signed_in = db::get_setting(&app.state::<AppState>().cfg_db.lock(), SIGNED_IN_BEFORE).ok().flatten().as_deref() == Some("1");
+    if visible || signed_in {
+        if let Err(e) = open_window(app, visible) {
+            eprintln!("[spotify] couldn't open web player window: {e}");
+        }
+    }
+}
+
+/// Opens the (hidden) web player if it isn't running yet. Returns true when it had to open it.
+#[cfg(desktop)]
+pub fn ensure_window(app: &AppHandle) -> bool {
+    if app.get_webview_window(LABEL).is_some() {
+        return false;
+    }
+    match open_window(app, false) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("[spotify] couldn't open web player window: {e}");
+            false
+        }
+    }
+}
+
+#[cfg(mobile)]
+pub fn ensure_window(_app: &AppHandle) -> bool {
+    false
 }
 
 /// WebKit suspends pages in hidden windows (timers, and with them the bridge and the end-of-track
@@ -337,7 +398,19 @@ fn send(app: &AppHandle, op: &str, args: Value) {
 
 /// A command whose result we wait for (runs off the main thread: the eval needs it).
 async fn request(app: &AppHandle, op: &str, args: Value) -> Res<Value> {
-    if !CTL.ready.load(Ordering::Acquire) {
+    // First use: start the web player and give it a moment to load and report in. Once it has
+    // reported, a signed-out player fails at once instead of waiting.
+    ensure_window(app);
+    if cfg!(desktop) && CTL.phase() == Phase::Loading {
+        let _ = tauri::async_runtime::spawn_blocking(|| {
+            let until = std::time::Instant::now() + READY_WAIT;
+            while CTL.phase() == Phase::Loading && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
+        .await;
+    }
+    if CTL.phase() != Phase::Ready {
         return Err("Spotify isn't ready. Open the Spotify window from Settings and sign in.".into());
     }
     let id = CTL.next_id.fetch_add(1, Ordering::Relaxed);
@@ -357,6 +430,10 @@ async fn request(app: &AppHandle, op: &str, args: Value) -> Res<Value> {
 
 /// Engine → web player.
 pub fn command(app: &AppHandle, c: ExtCmd) {
+    // Not running yet: start it. Once loaded, `on_ready` plays the current Spotify track.
+    if ensure_window(app) {
+        return;
+    }
     match c {
         ExtCmd::Play { uri, start, play } => send(app, "play", json!({ "uri": uri, "start": start, "play": play })),
         ExtCmd::Pause => send(app, "pause", Value::Null),
@@ -385,8 +462,10 @@ pub fn spotify_event(app: AppHandle, payload: Value) {
     match kind {
         "ready" => {
             let logged_in = data.get("loggedIn").and_then(Value::as_bool).unwrap_or(false);
-            CTL.logged_in.store(logged_in, Ordering::Release);
-            CTL.ready.store(logged_in, Ordering::Release);
+            CTL.set_phase(if logged_in { Phase::Ready } else { Phase::SignedOut });
+            if logged_in {
+                let _ = db::set_setting(&app.state::<AppState>().cfg_db.lock(), SIGNED_IN_BEFORE, "1");
+            }
             // A (re)loaded web player starts fresh: nothing outside plays through it yet.
             set_away(&app, None);
             let _ = app.emit("spotify://status", status());
@@ -475,7 +554,7 @@ fn start_adblock(app: &AppHandle) {
 #[cfg(desktop)]
 pub fn set_adblock(app: &AppHandle, on: bool) {
     if on {
-        if CTL.ready.load(Ordering::Acquire) {
+        if CTL.phase() == Phase::Ready {
             start_adblock(app);
         }
     } else if let Some(w) = app.get_webview_window(LABEL) {
@@ -484,7 +563,7 @@ pub fn set_adblock(app: &AppHandle, on: bool) {
                 if let Err(e) = w.navigate(url) {
                     eprintln!("[spotify] reload: {e}");
                 }
-                CTL.ready.store(false, Ordering::Release);
+                CTL.set_phase(Phase::Loading);
                 let _ = app.emit("spotify://status", status());
             }
             Err(e) => eprintln!("[spotify] reload: {e}"),
@@ -557,8 +636,16 @@ pub fn spotify_status() -> SpStatus {
     status()
 }
 
+/// Starts the web player if needed. The Spotify view and its Settings tab call this so sign-in
+/// status shows up.
+/// Async: building a window inside a synchronous command deadlocks on Windows.
 #[tauri::command]
-pub fn spotify_show(app: AppHandle) -> Res<()> {
+pub async fn spotify_connect(app: AppHandle) {
+    ensure_window(&app);
+}
+
+#[tauri::command]
+pub async fn spotify_show(app: AppHandle) -> Res<()> {
     open_window(&app, true).map_err(err)
 }
 
@@ -569,8 +656,8 @@ pub fn spotify_reset(app: AppHandle) -> Res<()> {
         w.clear_all_browsing_data().map_err(err)?;
         w.navigate(HOME.parse().map_err(err)?).map_err(err)?;
     }
-    CTL.ready.store(false, Ordering::Release);
-    CTL.logged_in.store(false, Ordering::Release);
+    let _ = db::set_setting(&app.state::<AppState>().cfg_db.lock(), SIGNED_IN_BEFORE, "0");
+    CTL.set_phase(Phase::Loading);
     let _ = app.emit("spotify://status", status());
     Ok(())
 }

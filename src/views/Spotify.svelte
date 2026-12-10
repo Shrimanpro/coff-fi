@@ -17,6 +17,9 @@
 
   let { scroller }: { scroller: HTMLElement | null } = $props();
 
+  // The web player only starts when Spotify is first used; opening this tab counts.
+  api.spotifyConnect().catch(() => {});
+
   // ---------- track lists (liked songs / a playlist) ----------
 
   const listKey = $derived(ui.spPlaylist ? ui.spPlaylist.uri : ui.spTab === "liked" ? "liked" : null);

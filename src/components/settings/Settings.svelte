@@ -41,6 +41,10 @@
   $effect(() => {
     if (tab === "playback" && !ios) api.listDevices().then((d) => (devices = d));
   });
+  // Opening the Spotify tab starts the web player, so its sign-in status is real.
+  $effect(() => {
+    if (tab === "spotify") api.spotifyConnect().catch(() => {});
+  });
 
   // The Spotify ad blocker is off and hidden. Typing the Konami code on the Spotify tab reveals
   // its switch (remembered on this computer). It also shows if it's already on.

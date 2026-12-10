@@ -1372,9 +1372,7 @@ pub fn run() {
             // Desktop: "Show on TV" starts off each launch. iOS: follows the `tv_display` setting.
             tv::init(app.handle(), cfg!(target_os = "ios") && st.settings.read().tv_display);
             #[cfg(desktop)]
-            if let Err(e) = spotify::open_window(app.handle(), std::env::var("COFFI_SPOTIFY_VISIBLE").is_ok()) {
-                eprintln!("[spotify] couldn't open web player window: {e}");
-            }
+            spotify::init(app.handle());
             #[cfg(debug_assertions)]
             spotify::dev_repl(app.handle());
             // Debug builds only: COFFI_EVAL=<js> runs a script in the webview after launch, to drive
@@ -1436,6 +1434,7 @@ pub fn run() {
             spotify::spotify_status,
             spotify::spotify_back,
             window_drag::window_drag_hover,
+            spotify::spotify_connect,
             spotify::spotify_show,
             spotify::spotify_reset,
             spotify::spotify_search,

@@ -79,6 +79,8 @@ export const api = {
   /** Leave Listen Along / another device and resume coff-fi's own song. */
   spotifyBack: () => tauriInvoke<void>("spotify_back"),
   spotifyShow: () => tauriInvoke<void>("spotify_show"),
+  /** Starts the hidden web player if it isn't running (it isn't started at launch). */
+  spotifyConnect: () => tauriInvoke<void>("spotify_connect"),
   spotifyReset: () => tauriInvoke<void>("spotify_reset"),
   spotifySearch: (query: string, limit = 20) => tauriInvoke<SpTrack[]>("spotify_search", { query, limit }),
   spotifySearchAll: (query: string, limit = 10) => tauriInvoke<SpSearch>("spotify_search_all", { query, limit }),
