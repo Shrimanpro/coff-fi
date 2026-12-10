@@ -262,13 +262,15 @@ pub fn open_window(app: &AppHandle, visible: bool) -> tauri::Result<()> {
         }
         return Ok(());
     }
-    let w = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(HOME.parse().expect("valid url")))
+    let b = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(HOME.parse().expect("valid url")))
         .title("Spotify — Coff-fi")
         .inner_size(1100.0, 760.0)
         .visible(visible)
         .user_agent(UA)
-        .initialization_script(BRIDGE)
-        .build()?;
+        .initialization_script(BRIDGE);
+    #[cfg(windows)]
+    let b = b.additional_browser_args(crate::WEBVIEW_ARGS);
+    let w = b.build()?;
     #[cfg(target_os = "macos")]
     keep_running(&w);
     // Closing only hides it: the player has to keep running for playback to continue.

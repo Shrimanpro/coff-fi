@@ -118,6 +118,8 @@ fn open(app: &AppHandle, d: &Display) -> tauri::Result<()> {
     let b = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()));
     #[cfg(desktop)]
     let b = b.title("Coff-fi TV").decorations(false).visible(false).focused(false);
+    #[cfg(windows)]
+    let b = b.additional_browser_args(crate::WEBVIEW_ARGS);
     let w = b.build()?;
     #[cfg(desktop)]
     {

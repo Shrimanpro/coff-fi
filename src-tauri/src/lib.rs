@@ -74,6 +74,12 @@ struct SleepState {
 
 const HISTORY_KEEP: i64 = 20;
 
+/// WebView2 browser arguments for every window (Windows only). Tauri's defaults plus GPU
+/// rasterization, so painting happens on the GPU instead of CPU raster threads.
+/// Must match `additionalBrowserArgs` of the main window in `tauri.conf.json`: WebView2 refuses to
+/// create a second webview in the same data folder with different arguments.
+pub const WEBVIEW_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-gpu-rasterization --enable-zero-copy";
+
 impl AppState {
     fn remote(&self) -> bool {
         *self.db_path.read() == self.remote_path
@@ -1450,4 +1456,15 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Coff-fi");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn webview_args_match_main_window() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let main = &conf["app"]["windows"][0];
+        assert_eq!(main["label"], "main");
+        assert_eq!(main["additionalBrowserArgs"], super::WEBVIEW_ARGS);
+    }
 }
